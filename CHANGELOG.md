@@ -1,5 +1,19 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- `workspace-symbols` without a file always failed with "Unsupported file type"; it now defaults to C#
+- Files edited after the first query were answered from the old contents; changed files are now closed and reopened
+- The daemon kept the workspace it was started with; `LSP_WORKSPACE` and `LSP_LANG` are now sent with every request and each workspace gets its own server
+
+### Changed
+- `setup.sh` no longer uses sudo or `SUDO_PASS`. It links into `/usr/local/bin` only if writable, otherwise `~/.local/bin`, and never overwrites an existing file
+- `lsp-query servers` shows the workspace of each server
+
+### Added
+- `tests/unit_test.py` with a mock LSP server, runs without .NET or Docker
+
 ## [1.2.0] - 2026-03-05
 
 ### Changed

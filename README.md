@@ -120,6 +120,12 @@ bash tests/test.sh
 
 Tests verify: clean install, hover, definition, references, symbols, and idempotency.
 
+Fast unit tests that need no .NET SDK or Docker:
+
+```bash
+python3 tests/unit_test.py
+```
+
 ## Troubleshooting
 
 See [docs/troubleshooting.md](docs/troubleshooting.md) for common issues.
