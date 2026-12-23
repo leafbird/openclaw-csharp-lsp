@@ -17,7 +17,7 @@ jobs:
           node-version: '22'
 
       - name: Install ClawHub CLI
-        run: npm install -g clawhub
+        run: npm install -g clawhub@0.28.1
 
       - name: Extract version from tag
         id: version
@@ -25,23 +25,30 @@ jobs:
 
       - name: Extract changelog
         id: changelog
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           # Get the section for this version from CHANGELOG.md
-          NOTES=$(sed -n "/^## \[${{ steps.version.outputs.version }}\]/,/^## \[/p" CHANGELOG.md | head -n -1 | tail -n +2)
+          NOTES=$(sed -n "/^## \[${VERSION}\]/,/^## \[/p" CHANGELOG.md | head -n -1 | tail -n +2)
           if [ -z "$NOTES" ]; then
-            NOTES="Release ${{ steps.version.outputs.version }}"
+            NOTES="Release ${VERSION}"
           fi
           echo "notes<<EOF" >> "$GITHUB_OUTPUT"
           echo "$NOTES" >> "$GITHUB_OUTPUT"
           echo "EOF" >> "$GITHUB_OUTPUT"
 
       - name: Publish to ClawHub
+        # Values go through env vars, not ${{ }} inside the script: the
+        # changelog contains backticks, which bash would run as commands.
         run: |
-          clawhub login --token "${{ secrets.CLAWHUB_TOKEN }}" --no-browser
+          clawhub login --token "$CLAWHUB_TOKEN" --no-browser
           clawhub publish . \
             --slug csharp-lsp \
             --name "C# LSP" \
-            --version "${{ steps.version.outputs.version }}" \
-            --changelog "${{ steps.changelog.outputs.notes }}"
+            --version "$VERSION" \
+            --changelog "$NOTES"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CLAWHUB_TOKEN: ${{ secrets.CLAWHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+          NOTES: ${{ steps.changelog.outputs.notes }}
