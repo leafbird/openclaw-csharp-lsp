@@ -91,7 +91,7 @@ git checkout dev
 [Semantic Versioning](https://semver.org/) 사용:
 
 - **MAJOR**: 호환성 깨지는 변경 (LSP 프로토콜 변경, CLI 인터페이스 변경 등)
-- **MINOR**: 기능 추가 (새 쿼리 타입, 새 언어 지원 등)
+- **MINOR**: 기능 추가 (새 쿼리 타입 등)
 - **PATCH**: 버그 수정, 문서 수정
 
 ## CI (GitHub Actions)

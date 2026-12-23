@@ -1,5 +1,33 @@
 # Changelog
 
+## [1.2.2] - 2026-12-23
+
+### Fixed
+- After the language server died, every later query failed with `BrokenPipeError`; the next query now starts a new server
+- A server that dies during a query or during startup is reported as an error right away, instead of "Not found" or a wait for the full timeout
+- A daemon that exits no longer deletes the socket and pid files of a newer daemon
+- `SIGTERM` during server startup no longer hangs the daemon
+- Paths with spaces, non-ASCII characters, `#` or `%` are percent-encoded in URIs and decoded in results. Diagnostics match even if the server encodes the URI differently
+- The first query after a server start took about 32 seconds even for a small project; it now continues as soon as the solution is loaded
+- Queries sent while the solution is loading no longer return "Not found", "No diagnostics" or other empty results. If loading takes longer than 90 seconds the query fails with "still loading" and can be repeated
+- A workspace without `.sln`, `.slnx` or `.csproj` is reported as an error right away
+- `setup.sh` installed csharp-ls 0.20.0 even with only .NET SDK 10, where it cannot load projects
+
+### Changed
+- `lsp-query shutdown` now ends the daemon process too, not only the language servers. `lsp-query shutdown csharp` still stops only the servers; any other name is an error
+- The debug log is off by default. Set `LSP_DEBUG_LOG=<path>` to write one; it was always written to `/tmp/lsp-query-debug.log` before
+- The ClawHub package no longer contains tests, CI files and the release guide
+- `setup.sh` picks the csharp-ls version from the newest installed .NET SDK: 0.20.0 for 9, 0.28.0 for 10, 0.30.0 for 11. Running it again updates a 0.20.0 that cannot run; other mismatched versions are kept and the command to fix them is printed
+- `setup.sh --verify` targets the installed SDK instead of always `net9.0`
+
+### Removed
+- Support for languages other than C#: Python, JavaScript/TypeScript, Rust, Go, C/C++, Bash, Java, CSS, HTML and JSON files are now refused
+- The `LSP_LANG` environment variable
+- The `lsp-query languages` command
+
+### Upgrading
+- Run `lsp-query shutdown` once after upgrading. A daemon started by an earlier version keeps running the old code until then or until it idles out
+
 ## [1.2.1] - 2026-12-23
 
 ### Fixed

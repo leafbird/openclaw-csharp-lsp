@@ -1,0 +1,5 @@
+# Not needed to run the skill, so not part of the ClawHub package.
+.github/
+tests/
+docs/deployment.md
+TASK-*.md
