@@ -206,9 +206,33 @@ class DaemonTests(unittest.TestCase):
         self.assertIn("first line: // text", self.ask(**req)["result"])
         self.assertIs(self.daemon.get_client(str(self.root)), client)
 
+    def test_missing_project_is_reported_even_if_the_server_exits(self):
+        os.environ["LSP_SERVER"] = mock_cmd("--no-project", "--exit-on-load")
+        for _ in range(3):
+            with self.assertRaisesRegex(Exception, "No .sln, .slnx or .csproj found"):
+                self.ask(**self.hover_request())
+
+    def test_missing_project_is_reported_if_the_log_is_read_after_the_exit(self):
+        os.environ["LSP_SERVER"] = mock_cmd("--no-project", "--exit-on-load")
+        handle = lsp_query.LSPClient._handle_notification
+
+        def slow(client, msg):
+            client._proc.wait()
+            time.sleep(0.3)
+            handle(client, msg)
+
+        with mock.patch.object(lsp_query.LSPClient, "_handle_notification", slow):
+            with self.assertRaisesRegex(Exception, "No .sln, .slnx or .csproj found"):
+                self.ask(**self.hover_request())
+
+    def test_exit_without_that_log_is_a_server_death(self):
+        os.environ["LSP_SERVER"] = mock_cmd("--exit-on-load")
+        with self.assertRaisesRegex(Exception, "csharp server died"):
+            self.ask(**self.hover_request())
+
     def test_workspace_without_project_is_an_error(self):
         os.environ["LSP_SERVER"] = mock_cmd("--no-project")
-        with self.assertRaisesRegex(Exception, "No .sln or .csproj found"):
+        with self.assertRaisesRegex(Exception, "No .sln, .slnx or .csproj found"):
             self.ask(**self.hover_request())
         os.environ["LSP_SERVER"] = mock_cmd()
         self.assertIn("first line: // text", self.ask(**self.hover_request())["result"])

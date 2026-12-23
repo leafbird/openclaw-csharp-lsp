@@ -4,12 +4,12 @@
 
 ### Empty results from hover / definition / references
 
-**Cause**: `LSP_WORKSPACE` not set or not pointing to a directory with `.sln`/`.csproj`.
+**Cause**: `LSP_WORKSPACE` not set or not pointing to a directory with `.sln`/`.slnx`/`.csproj`.
 
 ```bash
 # Check
 echo $LSP_WORKSPACE
-ls $LSP_WORKSPACE/*.sln
+ls $LSP_WORKSPACE | grep -E "\.(slnx?|csproj)$"
 
 # Fix
 export LSP_WORKSPACE=/path/to/solution/directory
@@ -39,7 +39,7 @@ The solution did not finish loading within 90 seconds. The server keeps loading,
 bash scripts/setup.sh   # installs or updates to the matching version, or prints the command to run
 ```
 
-### "No .sln or .csproj found"
+### "No .sln, .slnx or .csproj found"
 
 **Cause**: csharp-ls found no project in `LSP_WORKSPACE`. Point it to the directory with the solution or project.
 

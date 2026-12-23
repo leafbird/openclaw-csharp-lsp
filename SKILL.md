@@ -2,7 +2,7 @@
 name: csharp-lsp
 slug: csharp-lsp
 version: 1.2.2
-description: "C# language server providing code intelligence, diagnostics, and navigation for .cs and .csx files. Uses csharp-ls (lightweight Roslyn-based). Requires .sln or .csproj."
+description: "C# language server providing code intelligence, diagnostics, and navigation for .cs and .csx files. Uses csharp-ls (lightweight Roslyn-based). Requires .sln, .slnx or .csproj."
 metadata:
   openclaw:
     emoji: "💜"
@@ -34,7 +34,7 @@ Supported extensions: `.cs`, `.csx`
 
 - **.NET SDK** 9, 10 or 11: https://dot.net/download
 - **Python 3**: Required to run the lsp-query daemon
-- **`.sln` or `.csproj`**: Project file is required (loose .cs files are not supported)
+- **`.sln`, `.slnx` or `.csproj`**: Project file is required (loose .cs files are not supported)
 
 ## Setup
 
@@ -55,7 +55,7 @@ What it does:
 ## Usage
 
 ```bash
-# Set workspace to the directory containing .sln/.csproj
+# Set workspace to the directory containing .sln/.slnx/.csproj
 export LSP_WORKSPACE=/path/to/project
 
 # Go to definition
@@ -94,7 +94,7 @@ Only `.cs` and `.csx` files are accepted.
 
 | Variable | Description |
 |----------|-------------|
-| `LSP_WORKSPACE` | Directory with the `.sln`/`.csproj` (default: git root or current directory) |
+| `LSP_WORKSPACE` | Directory with the `.sln`/`.slnx`/`.csproj` (default: git root or current directory) |
 | `LSP_TIMEOUT` | Idle timeout in seconds (default: 300) |
 | `LSP_SERVER` | Command to run instead of `csharp-ls`. **It is executed exactly as given**, so set it only to a command you trust |
 | `LSP_DEBUG_LOG` | Append a debug log to this file. Off by default. The log contains file paths and LSP method names, not file contents |
@@ -117,9 +117,9 @@ lsp-query CLI → Unix Socket → lsp-query daemon (Python)
 
 ## Project Detection
 
-1. **Solution file** (`.sln`) — best: enables cross-project references
+1. **Solution file** (`.sln`, `.slnx`) — best: enables cross-project references
 2. **Project file** (`.csproj`) — good: single project analysis
-3. **Neither** — csharp-ls cannot answer; queries fail with "No .sln or .csproj found"
+3. **Neither** — csharp-ls cannot answer; queries fail with "No .sln, .slnx or .csproj found"
 
 ## What's Included
 
@@ -134,7 +134,7 @@ lsp-query CLI → Unix Socket → lsp-query daemon (Python)
 ## Troubleshooting
 
 - **Install fails (`DotnetToolSettings.xml`)**: The csharp-ls version needs a newer .NET SDK. Run `setup.sh`, which picks the matching version
-- **Empty results**: Check that `LSP_WORKSPACE` points to a directory with `.sln` or `.csproj`
+- **Empty results**: Check that `LSP_WORKSPACE` points to a directory with `.sln`, `.slnx` or `.csproj`
 - **Slow first query**: Normal — Roslyn project loading takes 30–60s for large solutions
 - **PATH issues**: Add `export PATH="$PATH:$HOME/.dotnet/tools"` to your shell profile
 - **Stale daemon**: Run `lsp-query shutdown` and retry

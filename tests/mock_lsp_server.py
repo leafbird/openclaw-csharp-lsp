@@ -17,6 +17,8 @@ Options (passed through LSP_SERVER):
                      queries with empty results
   --load-on-demand   start loading at the first request, not at "initialized"
   --no-project       act like csharp-ls in a directory without a project
+  --exit-on-load     exit at the first request; with --no-project, log the
+                     missing project first, like csharp-ls 0.28
   --log FILE         append this process's pid to FILE on startup
 """
 import argparse
@@ -35,6 +37,7 @@ parser.add_argument("--recode-uris", action="store_true")
 parser.add_argument("--load-seconds", type=float)
 parser.add_argument("--load-on-demand", action="store_true")
 parser.add_argument("--no-project", action="store_true")
+parser.add_argument("--exit-on-load", action="store_true")
 parser.add_argument("--log")
 opts = parser.parse_args()
 
@@ -113,7 +116,7 @@ while True:
     if method == "initialize":
         root_uri = params.get("rootUri", "")
         result = {"capabilities": {}}
-        if opts.load_seconds is not None or opts.no_project:
+        if opts.load_seconds is not None or opts.no_project or opts.exit_on_load:
             result["serverInfo"] = {"name": "csharp-ls"}
         send({"jsonrpc": "2.0", "id": mid, "result": result})
         continue
@@ -124,9 +127,11 @@ while True:
         if mid is not None:
             send({"jsonrpc": "2.0", "id": mid, "result": None})
         continue
-    if method == "initialized" and opts.no_project:
+    if opts.no_project and (mid is not None if opts.exit_on_load else method == "initialized"):
         send({"jsonrpc": "2.0", "method": "window/logMessage", "params": {
             "type": 3, "message": "csharp-ls: no or .csproj/.fsproj or sln files found on /x"}})
+    if opts.exit_on_load and mid is not None:
+        os._exit(134)
     if method == "textDocument/didOpen":
         td = params["textDocument"]
         docs[td["uri"]] = td["text"]

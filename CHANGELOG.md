@@ -10,7 +10,7 @@
 - Paths with spaces, non-ASCII characters, `#` or `%` are percent-encoded in URIs and decoded in results. Diagnostics match even if the server encodes the URI differently
 - The first query after a server start took about 32 seconds even for a small project; it now continues as soon as the solution is loaded
 - Queries sent while the solution is loading no longer return "Not found", "No diagnostics" or other empty results. If loading takes longer than 90 seconds the query fails with "still loading" and can be repeated
-- A workspace without `.sln` or `.csproj` is reported as an error right away
+- A workspace without `.sln`, `.slnx` or `.csproj` is reported as an error right away
 - `setup.sh` installed csharp-ls 0.20.0 even with only .NET SDK 10, where it cannot load projects
 
 ### Changed

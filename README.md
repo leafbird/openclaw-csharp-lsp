@@ -32,7 +32,7 @@ C# code intelligence for [OpenClaw](https://github.com/openclaw/openclaw) agents
 
 - [.NET SDK](https://dot.net/download) 9, 10 or 11 (`setup.sh` installs the csharp-ls version that fits it)
 - Python 3
-- A C# project with `.sln` or `.csproj`
+- A C# project with `.sln`, `.slnx` or `.csproj`
 
 ### Install
 
@@ -131,7 +131,7 @@ python3 tests/unit_test.py
 See [docs/troubleshooting.md](docs/troubleshooting.md) for common issues.
 
 Quick fixes:
-- **Empty results?** — Check `LSP_WORKSPACE` points to a dir with `.sln`/`.csproj`
+- **Empty results?** — Check `LSP_WORKSPACE` points to a dir with `.sln`/`.slnx`/`.csproj`
 - **Slow first query?** — Normal. Roslyn loading takes 30–60s. After that, ~200ms.
 - **Stale daemon?** — `lsp-query shutdown` and retry
 

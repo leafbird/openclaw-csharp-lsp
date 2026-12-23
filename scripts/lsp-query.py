@@ -258,7 +258,7 @@ class LSPClient:
             # Without a project csharp-ls logs this and never answers a query.
             text = msg.get("params", {}).get("message", "")
             if "sln files found on" in text:
-                self._load_error = f"No .sln or .csproj found in {self.workspace}"
+                self._load_error = f"No .sln, .slnx or .csproj found in {self.workspace}"
 
     def _send_request(self, method, params, timeout=30):
         with self._lock:
@@ -307,11 +307,16 @@ class LSPClient:
         """
         start = time.monotonic()
         while self._awaiting_load:
-            if not self.alive:
-                raise self._died()
+            alive = self.alive
+            if not alive:
+                # csharp-ls 0.28 aborts right after logging that there is no
+                # project; let the reader get to that message.
+                self._reader_thread.join(timeout=1)
             if self._load_error:
                 self.kill()  # so that the next query looks for a project again
                 raise ServerNotReadyError(self._load_error)
+            if not alive:
+                raise self._died()
             waited = time.monotonic() - start
             if self._load_begun:
                 if not self._load_tokens:

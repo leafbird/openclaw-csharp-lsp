@@ -48,7 +48,7 @@ A single Python process managing one `csharp-ls` per workspace:
 Roslyn-based C# language server running as a subprocess:
 
 1. Communicates via stdin/stdout using JSON-RPC (LSP protocol)
-2. On startup, loads the solution file (`.sln`) and builds the full type system
+2. On startup, loads the solution file (`.sln` or `.slnx`) and builds the full type system
 3. Responds to LSP requests: hover, definition, references, symbols, diagnostics
 
 **Key behavior:**
@@ -98,7 +98,7 @@ CLI                    Daemon                   csharp-ls
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `LSP_WORKSPACE` | current dir | Root directory containing `.sln`/`.csproj` |
+| `LSP_WORKSPACE` | current dir | Root directory containing `.sln`/`.slnx`/`.csproj` |
 | `LSP_TIMEOUT` | `300` | Idle timeout in seconds before server shutdown |
 | `LSP_SERVER` | `csharp-ls` | Command to run as the language server, executed exactly as given |
 | `LSP_DEBUG_LOG` | (unset) | File to append a debug log to |
