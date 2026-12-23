@@ -9,7 +9,7 @@ metadata:
     emoji: "💜"
     requires:
       bins: ["dotnet"]
-    os: ["linux", "darwin", "win32"]
+    os: ["linux", "darwin"]
     install:
       - id: dotnet
         kind: manual
