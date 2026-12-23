@@ -1,4 +1,5 @@
-FROM mcr.microsoft.com/dotnet/sdk:9.0
+ARG TEST_SDK=9.0
+FROM mcr.microsoft.com/dotnet/sdk:${TEST_SDK}
 
 ENV HOME=/root
 ENV DEBIAN_FRONTEND=noninteractive

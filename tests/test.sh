@@ -6,12 +6,14 @@
 # Usage:
 #   bash tests/test.sh              # from repo root
 #   bash tests/test.sh --no-build   # skip Docker image build
+#   TEST_SDK=10.0 bash tests/test.sh   # .NET SDK version (default: 9.0)
 #
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(dirname "$SCRIPT_DIR")"
-IMAGE_NAME="csharp-lsp-test"
+TEST_SDK="${TEST_SDK:-9.0}"
+IMAGE_NAME="csharp-lsp-test:$TEST_SDK"
 
 GREEN='\033[0;32m'
 RED='\033[0;31m'
@@ -28,7 +30,7 @@ FAILED=0
 # ─────────────────────────────────────────────
 if [[ "${1:-}" != "--no-build" ]]; then
     echo "Building test image..."
-    docker build -t "$IMAGE_NAME" -f "$SCRIPT_DIR/Dockerfile" "$SCRIPT_DIR" -q > /dev/null
+    docker build --build-arg "TEST_SDK=$TEST_SDK" -t "$IMAGE_NAME" -f "$SCRIPT_DIR/Dockerfile" "$SCRIPT_DIR" -q > /dev/null
     echo ""
 fi
 
@@ -36,11 +38,12 @@ fi
 # Run tests inside container
 # ─────────────────────────────────────────────
 echo "═══════════════════════════════════════════"
-echo "  csharp-lsp test suite"
+echo "  csharp-lsp test suite (.NET SDK $TEST_SDK)"
 echo "═══════════════════════════════════════════"
 echo ""
 
 TEST_OUTPUT=$(docker run --rm \
+    -e "TEST_SDK=$TEST_SDK" \
     -v "$REPO_DIR:/skill/csharp-lsp:ro" \
     "$IMAGE_NAME" \
     bash -c '
@@ -75,7 +78,7 @@ TEST_OUTPUT=$(docker run --rm \
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net9.0</TargetFramework>
+    <TargetFramework>net$TEST_SDK</TargetFramework>
   </PropertyGroup>
 </Project>
 PROJ

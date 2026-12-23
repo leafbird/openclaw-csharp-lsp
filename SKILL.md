@@ -1,7 +1,7 @@
 ---
 name: csharp-lsp
 slug: csharp-lsp
-version: 1.2.3
+version: 1.2.4
 description: "C# language server providing code intelligence, diagnostics, and navigation for .cs and .csx files. Uses csharp-ls (lightweight Roslyn-based). Requires .sln, .slnx or .csproj."
 allowed-tools: ["exec"]
 metadata:

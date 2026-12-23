@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.2.4] - 2026-12-23
+
+### Fixed
+- A query that the language server did not answer within 30 seconds, or answered with an error, was reported as an empty result such as "Not found". It is now an error with a nonzero exit code
+- `diagnostics` said "No diagnostics" when the server had not sent any yet; this is now an error too
+- A query for a file that does not exist is now an error instead of an empty result
+- The daemon wrote its pid file through an existing symlink. With `LSP_SOCK` in a directory shared with other users, one of them could have made it overwrite a file of yours. It now always creates a new file, readable only by you
+
+### Changed
+- CI runs the integration tests with .NET SDK 10 as well as 9
+
 ## [1.2.3] - 2026-12-23
 
 ### Fixed

@@ -10,6 +10,10 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        sdk: ['9.0', '10.0']
 
     steps:
       - uses: actions/checkout@v4
@@ -19,3 +23,5 @@ jobs:
 
       - name: Run integration tests
         run: bash tests/test.sh
+        env:
+          TEST_SDK: ${{ matrix.sdk }}

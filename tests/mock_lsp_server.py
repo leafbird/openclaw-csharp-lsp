@@ -10,6 +10,8 @@ It publishes empty diagnostics on didOpen so lsp-query does not wait.
 Options (passed through LSP_SERVER):
   --die-on METHOD    exit without answering when METHOD arrives
   --hang-on METHOD   never answer METHOD
+  --error-on METHOD  answer METHOD with a JSON-RPC error
+  --no-diagnostics   never publish diagnostics
   --recode-uris      publish one warning per opened file, with the URI encoded
                      differently from the client: lowercase hex, "#" left as is
   --load-seconds N   act like csharp-ls loading a solution for N seconds: report
@@ -34,6 +36,8 @@ from urllib.parse import quote, unquote
 parser = argparse.ArgumentParser()
 parser.add_argument("--die-on")
 parser.add_argument("--hang-on")
+parser.add_argument("--error-on")
+parser.add_argument("--no-diagnostics", action="store_true")
 parser.add_argument("--recode-uris", action="store_true")
 parser.add_argument("--load-seconds", type=float)
 parser.add_argument("--load-on-demand", action="store_true")
@@ -115,6 +119,9 @@ while True:
         sys.exit(3)
     if method == opts.hang_on:
         time.sleep(300)
+    if method == opts.error_on:
+        send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32603, "message": "mock failure"}})
+        continue
     if method == "initialize":
         root_uri = params.get("rootUri", "")
         result = {"capabilities": {}}
@@ -142,8 +149,9 @@ while True:
             diag_uri = recode(diag_uri)
             diags = [{"range": {"start": {"line": 0, "character": 0}},
                       "severity": 2, "message": "mock warning"}]
-        send({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
-              "params": {"uri": diag_uri, "diagnostics": diags}})
+        if not opts.no_diagnostics:
+            send({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
+                  "params": {"uri": diag_uri, "diagnostics": diags}})
     elif method == "textDocument/didClose":
         docs.pop(params["textDocument"]["uri"], None)
     elif method == "textDocument/hover":
