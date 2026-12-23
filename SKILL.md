@@ -1,14 +1,15 @@
 ---
 name: csharp-lsp
 slug: csharp-lsp
-version: 1.2.2
+version: 1.2.3
 description: "C# language server providing code intelligence, diagnostics, and navigation for .cs and .csx files. Uses csharp-ls (lightweight Roslyn-based). Requires .sln, .slnx or .csproj."
+allowed-tools: ["exec"]
 metadata:
   openclaw:
     emoji: "💜"
     requires:
       bins: ["dotnet"]
-    os: ["linux", "darwin", "win32"]
+    os: ["linux", "darwin"]
     install:
       - id: dotnet
         kind: manual
@@ -51,6 +52,8 @@ What it does:
 3. Registers `~/.dotnet/tools` in PATH
 4. Links `lsp-query` into `/usr/local/bin` if writable, otherwise `~/.local/bin` (never uses sudo, never overwrites an existing file)
 5. Creates cache directory
+
+`--verify` runs a test query on its own temporary daemon, so a daemon that is already running is not affected. It exits non-zero if the test fails.
 
 ## Usage
 

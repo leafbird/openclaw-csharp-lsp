@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.2.3] - 2026-12-23
+
+### Fixed
+- `setup.sh --verify` shut down the running daemon and deleted its socket and pid files, which broke queries in progress. It now uses its own daemon on a temporary socket, ignores the `LSP_*` variables of the caller, and removes the daemon and its files also on failure or Ctrl-C
+- `setup.sh --verify` exited with 0 when the hover test returned a wrong result
+- `SKILL.md` listed Windows as a supported platform, but the daemon cannot run there. WSL still works as Linux
+
+### Changed
+- `SKILL.md` declares `allowed-tools: ["exec"]`
+- The troubleshooting guide no longer tells you to delete the socket and pid files by hand; the next query replaces those of a dead daemon
+
 ## [1.2.2] - 2026-12-23
 
 ### Fixed
