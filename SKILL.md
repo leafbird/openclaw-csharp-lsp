@@ -1,7 +1,7 @@
 ---
 name: csharp-lsp
 slug: csharp-lsp
-version: 1.2.1
+version: 1.2.2
 description: "C# language server providing code intelligence, diagnostics, and navigation for .cs and .csx files. Uses csharp-ls (lightweight Roslyn-based). Requires .sln or .csproj."
 metadata:
   openclaw:
@@ -79,7 +79,8 @@ lsp-query diagnostics src/Program.cs
 # Check running servers
 lsp-query servers
 
-# Shut down daemon
+# Stop only the C# server, or the daemon and all servers
+lsp-query shutdown csharp
 lsp-query shutdown
 ```
 
@@ -98,7 +99,7 @@ lsp-query CLI → Unix Socket → lsp-query daemon (Python)
 ```
 
 - **Daemon**: Auto-forks on first call. Shuts down after 5 min idle.
-- **csharp-ls**: Starts on first C# query. Shuts down after 5 min idle.
+- **csharp-ls**: Starts on first C# query. Shuts down after 5 min idle. If it dies, the running query fails with an error and the next one starts a new server.
 - **Cold start**: Solution loading takes 30–60s for large projects. Subsequent queries ~200ms.
 
 ## Project Detection

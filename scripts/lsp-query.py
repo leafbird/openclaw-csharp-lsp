@@ -18,7 +18,7 @@ Usage:
     lsp-query rename <file> <line> <col> <new_name>
     lsp-query workspace-symbols <query>
     lsp-query servers                              List running language daemons
-    lsp-query shutdown [language]                   Stop one or all daemons
+    lsp-query shutdown [language]                   Stop the daemon, or only one language server
     lsp-query languages                             Show supported languages
 
 Lines and columns are 1-indexed (human-friendly).
@@ -41,6 +41,7 @@ import time
 import signal
 import shutil
 from pathlib import Path
+from urllib.parse import quote, unquote_to_bytes
 
 
 # ---------------------------------------------------------------------------
@@ -206,19 +207,22 @@ def read_msg(stream):
 
 
 def uri(path):
-    p = os.path.abspath(path)
-    return "file://" + p
+    return "file://" + quote(os.fsencode(os.path.abspath(path)))
 
 
 def path_from_uri(u):
     if u.startswith("file://"):
-        return u[7:]
+        return os.fsdecode(unquote_to_bytes(u[7:]))
     return u
 
 
 # ---------------------------------------------------------------------------
 # LSP Client (manages a single language server subprocess)
 # ---------------------------------------------------------------------------
+
+class ServerDiedError(Exception):
+    """The language server exited or closed its output stream."""
+
 
 class LSPClient:
     def __init__(self, workspace, server_cmd, lang="python"):
@@ -232,7 +236,23 @@ class LSPClient:
         self._reader_thread = None
         self._initialized = False
         self._open_files = {}  # uri -> (mtime_ns, size) of the text we sent
+        # Keyed by decoded path, not URI: servers differ in how they percent-encode.
         self._diagnostics = {}
+        self._reader_done = False
+
+    @property
+    def alive(self):
+        return (self._proc is not None and self._proc.poll() is None
+                and not self._reader_done)
+
+    def _died(self):
+        try:
+            # The pipes close slightly before the exit code is available.
+            code = self._proc.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            code = None
+        detail = "connection closed" if code is None else f"exit code {code}"
+        return ServerDiedError(f"{self.lang} server died ({detail})")
 
     def start(self):
         self._proc = subprocess.Popen(
@@ -246,7 +266,20 @@ class LSPClient:
         self._initialize()
 
     def _reader_loop(self):
-        while self._proc and self._proc.poll() is None:
+        try:
+            self._read_messages()
+        finally:
+            with self._lock:
+                self._reader_done = True
+                pending = list(self._pending.values())
+                self._pending.clear()
+            for ev in pending:
+                ev["event"].set()
+
+    def _read_messages(self):
+        # Read until EOF, not until the process exits, so that a response
+        # written just before the exit is still delivered.
+        while True:
             try:
                 msg = read_msg(self._proc.stdout)
             except Exception:
@@ -293,7 +326,7 @@ class LSPClient:
                 _dbg.write(f"  uri={msg.get('params',{}).get('uri','')}\n")
         if method == "textDocument/publishDiagnostics":
             params = msg.get("params", {})
-            self._diagnostics[params.get("uri", "")] = params.get("diagnostics", [])
+            self._diagnostics[path_from_uri(params.get("uri", ""))] = params.get("diagnostics", [])
 
     def _send_request(self, method, params, timeout=30):
         with self._lock:
@@ -302,17 +335,35 @@ class LSPClient:
         msg = {"jsonrpc": "2.0", "id": rid, "method": method, "params": params}
         ev = {"event": threading.Event(), "result": None}
         with self._lock:
+            if self._reader_done:
+                raise self._died()
             self._pending[rid] = ev
-            self._proc.stdin.write(encode_msg(msg))
-            self._proc.stdin.flush()
-        ev["event"].wait(timeout=timeout)
+            self._write(msg)
+        deadline = time.monotonic() + timeout
+        while not ev["event"].wait(timeout=min(0.5, max(0, deadline - time.monotonic()))):
+            # A child of the server can keep stdout open after the server is
+            # gone, so EOF alone is not enough to notice the exit.
+            if self._proc.poll() is not None:
+                ev["event"].wait(timeout=0.5)
+                break
+            if time.monotonic() >= deadline:
+                return None
+        if ev["result"] is None:
+            raise self._died()
         return ev["result"]
 
     def _send_notification(self, method, params):
         msg = {"jsonrpc": "2.0", "method": method, "params": params}
         with self._lock:
+            self._write(msg)
+
+    def _write(self, msg):
+        """Send one message. The caller holds self._lock."""
+        try:
             self._proc.stdin.write(encode_msg(msg))
             self._proc.stdin.flush()
+        except OSError as e:
+            raise self._died() from e
 
     def _initialize(self):
         result = self._send_request("initialize", {
@@ -341,6 +392,7 @@ class LSPClient:
 
     def _open_file(self, filepath):
         furi = uri(filepath)
+        diag_key = path_from_uri(furi)
         try:
             st = os.stat(filepath)
             stamp = (st.st_mtime_ns, st.st_size)
@@ -356,7 +408,7 @@ class LSPClient:
                 "textDocument": {"uri": furi},
             })
             del self._open_files[furi]
-            self._diagnostics.pop(furi, None)
+            self._diagnostics.pop(diag_key, None)
         if stamp is None:
             return furi
         try:
@@ -378,8 +430,10 @@ class LSPClient:
         # for this file, or up to a timeout.
         deadline = time.time() + 30
         while time.time() < deadline:
-            if furi in self._diagnostics:
+            if diag_key in self._diagnostics:
                 break
+            if not self.alive:
+                raise self._died()
             time.sleep(0.5)
         else:
             # Even if no diagnostics, give a minimum settling time
@@ -455,7 +509,9 @@ class LSPClient:
     def diagnostics(self, filepath):
         furi = self._open_file(filepath)
         time.sleep(1.0)
-        diags = self._diagnostics.get(furi, [])
+        if not self.alive:
+            raise self._died()
+        diags = self._diagnostics.get(path_from_uri(furi), [])
         if not diags:
             return "No diagnostics"
         lines = []
@@ -558,8 +614,13 @@ class LSPClient:
                 self._send_notification("exit", {})
                 self._proc.wait(timeout=5)
             except Exception:
-                self._proc.kill()
+                self.kill()
         self._initialized = False
+
+    def kill(self):
+        if self._proc and self._proc.poll() is None:
+            self._proc.kill()
+            self._proc.wait()
 
     def _format_locations(self, resp):
         if not resp or "result" not in resp:
@@ -676,9 +737,14 @@ class MultiLangDaemon:
         """Get or start an LSP client for the given language and workspace."""
         key = (lang, os.path.abspath(workspace))
         with self._lock:
-            if key in self._clients:
+            client = self._clients.get(key)
+            if client and client.alive:
                 self._last_used[key] = time.time()
-                return self._clients[key]
+                return client
+            if client:
+                del self._clients[key]
+                self._last_used.pop(key, None)
+                client.kill()
 
             server_cmd = get_server_cmd(lang)
             if not server_cmd:
@@ -690,7 +756,13 @@ class MultiLangDaemon:
             try:
                 client.start()
             except Exception as e:
+                client.kill()
                 return None, f"Failed to start {lang} server: {e}"
+            except BaseException:
+                # SIGTERM during startup: the client is not registered yet, so
+                # shutdown_all() would miss its process.
+                client.kill()
+                raise
 
             self._clients[key] = client
             self._last_used[key] = time.time()
@@ -737,13 +809,33 @@ class MultiLangDaemon:
         with self._lock:
             return [
                 (lang, ws, now - self._last_used.get((lang, ws), now))
-                for (lang, ws) in self._clients
+                for (lang, ws), client in self._clients.items()
+                if client.alive
             ]
 
     @property
     def has_clients(self):
         with self._lock:
             return len(self._clients) > 0
+
+
+def _release_daemon_files(sock_path, sock_id, pid_path):
+    """Remove the socket and pid files unless another daemon has replaced them.
+
+    Call this while the listening socket is still open: that keeps its inode
+    in use, so a newer socket file cannot have been given the same number.
+    """
+    try:
+        st = os.stat(sock_path)
+        if (st.st_dev, st.st_ino) == sock_id:
+            os.unlink(sock_path)
+    except FileNotFoundError:
+        pass
+    try:
+        if Path(pid_path).read_text().strip() == str(os.getpid()):
+            os.unlink(pid_path)
+    except FileNotFoundError:
+        pass
 
 
 def _run_daemon():
@@ -758,6 +850,8 @@ def _run_daemon():
 
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     server.bind(sock_path)
+    st = os.stat(sock_path)
+    sock_id = (st.st_dev, st.st_ino)
     server.listen(5)
     server.settimeout(1.0)
 
@@ -765,21 +859,20 @@ def _run_daemon():
     last_activity = time.time()
 
     def _shutdown_handler(signum, frame):
-        daemon.shutdown_all()
-        server.close()
-        if os.path.exists(sock_path):
-            os.unlink(sock_path)
+        # Clean up in the finally block below. Doing it here could deadlock on
+        # a lock held by the code this signal interrupted.
         sys.exit(0)
 
-    signal.signal(signal.SIGTERM, _shutdown_handler)
-    signal.signal(signal.SIGINT, _shutdown_handler)
-
     pid_path = sock_path + ".pid"
-    with open(pid_path, "w") as f:
-        f.write(str(os.getpid()))
 
     try:
-        while True:
+        signal.signal(signal.SIGTERM, _shutdown_handler)
+        signal.signal(signal.SIGINT, _shutdown_handler)
+        with open(pid_path, "w") as f:
+            f.write(str(os.getpid()))
+
+        stopping = False
+        while not stopping:
             try:
                 conn, _ = server.accept()
             except socket.timeout:
@@ -802,6 +895,11 @@ def _run_daemon():
 
                 request = json.loads(data.decode("utf-8").strip())
                 result = _handle_request(daemon, request)
+                if request.get("command") == "shutdown" and not request.get("language"):
+                    stopping = True
+                    # Before the reply, so a query sent right after it starts
+                    # a new daemon instead of reaching this one.
+                    _release_daemon_files(sock_path, sock_id, pid_path)
                 response = json.dumps(result).encode("utf-8")
                 conn.sendall(response)
             except Exception as e:
@@ -812,12 +910,11 @@ def _run_daemon():
             finally:
                 conn.close()
     finally:
-        daemon.shutdown_all()
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        _release_daemon_files(sock_path, sock_id, pid_path)
         server.close()
-        if os.path.exists(sock_path):
-            os.unlink(sock_path)
-        if os.path.exists(pid_path):
-            os.unlink(pid_path)
+        daemon.shutdown_all()
 
 
 def _handle_request(daemon, req):
@@ -983,7 +1080,7 @@ Navigation:
 Management:
   languages                               Show supported languages + install status
   servers                                 List running language server daemons
-  shutdown [language]                     Stop one or all daemons
+  shutdown [language]                     Stop the daemon, or only one language server
 
 Lines and columns are 1-indexed. Language is auto-detected from file extension.
 

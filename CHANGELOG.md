@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.2.2] - 2026-12-23
+
+### Fixed
+- After the language server died, every later query failed with `BrokenPipeError`; the next query now starts a new server
+- A server that dies during a query or during startup is reported as an error right away, instead of "Not found" or a wait for the full timeout
+- A daemon that exits no longer deletes the socket and pid files of a newer daemon
+- `SIGTERM` during server startup no longer hangs the daemon
+- Paths with spaces, non-ASCII characters, `#` or `%` are percent-encoded in URIs and decoded in results. Diagnostics match even if the server encodes the URI differently
+
+### Changed
+- `lsp-query shutdown` without a language now ends the daemon process too, not only the language servers. `lsp-query shutdown <language>` still stops only that server
+
+### Upgrading
+- A daemon started by 1.2.1 or earlier does not exit on `shutdown`. Stop it once with `kill "$(cat ~/.cache/lsp-query/daemon.sock.pid)"`
+
 ## [1.2.1] - 2026-12-23
 
 ### Fixed

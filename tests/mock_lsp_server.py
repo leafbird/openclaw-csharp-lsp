@@ -6,9 +6,32 @@ It needs no .NET SDK. It remembers the text of each open document and answers:
   - workspace/symbol        -> one symbol named after the query, located in the
                                workspace root it was initialized with
 It publishes empty diagnostics on didOpen so lsp-query does not wait.
+
+Options (passed through LSP_SERVER):
+  --die-on METHOD    exit without answering when METHOD arrives
+  --hang-on METHOD   never answer METHOD
+  --recode-uris      publish one warning per opened file, with the URI encoded
+                     differently from the client: lowercase hex, "#" left as is
+  --log FILE         append this process's pid to FILE on startup
 """
+import argparse
 import json
+import os
+import re
 import sys
+import time
+from urllib.parse import quote, unquote
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--die-on")
+parser.add_argument("--hang-on")
+parser.add_argument("--recode-uris", action="store_true")
+parser.add_argument("--log")
+opts = parser.parse_args()
+
+if opts.log:
+    with open(opts.log, "a") as f:
+        f.write(f"{os.getpid()}\n")
 
 docs = {}
 root_uri = ""
@@ -35,6 +58,11 @@ def send(obj):
     sys.stdout.buffer.flush()
 
 
+def recode(uri):
+    encoded = quote(unquote(uri), safe="/:#")
+    return re.sub(r"%[0-9A-F]{2}", lambda m: m.group().lower(), encoded)
+
+
 while True:
     msg = read_msg()
     if msg is None:
@@ -42,14 +70,23 @@ while True:
     method = msg.get("method")
     params = msg.get("params", {})
     mid = msg.get("id")
+    if method == opts.die_on:
+        sys.exit(3)
+    if method == opts.hang_on:
+        time.sleep(300)
     if method == "initialize":
         root_uri = params.get("rootUri", "")
         send({"jsonrpc": "2.0", "id": mid, "result": {"capabilities": {}}})
     elif method == "textDocument/didOpen":
         td = params["textDocument"]
         docs[td["uri"]] = td["text"]
+        diag_uri, diags = td["uri"], []
+        if opts.recode_uris:
+            diag_uri = recode(diag_uri)
+            diags = [{"range": {"start": {"line": 0, "character": 0}},
+                      "severity": 2, "message": "mock warning"}]
         send({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
-              "params": {"uri": td["uri"], "diagnostics": []}})
+              "params": {"uri": diag_uri, "diagnostics": diags}})
     elif method == "textDocument/didClose":
         docs.pop(params["textDocument"]["uri"], None)
     elif method == "textDocument/hover":

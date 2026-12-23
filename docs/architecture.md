@@ -38,6 +38,10 @@ A single Python process managing LSP clients for multiple languages. For C#:
 - Created on first `lsp-query` call (auto-fork)
 - Stays alive serving subsequent requests
 - Shuts down after 5 minutes of inactivity (configurable via `LSP_TIMEOUT`)
+- `lsp-query shutdown` stops all servers and ends the daemon; `lsp-query shutdown <language>` stops only that server
+- On exit it removes the socket and pid files only if they are still its own
+
+**Server failure:** if a language server dies, the running query returns an error and the next query starts a new server. A server that dies during startup is reported as a start failure and is not retried automatically.
 
 ### csharp-ls (Language Server)
 

@@ -42,14 +42,19 @@ bash scripts/setup.sh
 **Cause**: Daemon was started before code changes and is still running the old version.
 
 ```bash
-# Kill daemon
+# Ends the daemon; the next lsp-query call starts a fresh one
 lsp-query shutdown
-
-# Clean up
-rm -f ~/.cache/lsp-query/daemon.sock ~/.cache/lsp-query/daemon.sock.pid
-
-# Next lsp-query call will start fresh daemon
 ```
+
+A daemon started by version 1.2.1 or earlier only stops its language servers on `shutdown`. End it once by pid:
+
+```bash
+kill "$(cat ~/.cache/lsp-query/daemon.sock.pid)"
+```
+
+### "csharp server died"
+
+**Cause**: `csharp-ls` exited while it was handling the query. Run the query again; it starts a new server. If it keeps failing, run `csharp-ls` directly to see its error output.
 
 ### "dotnet tool install fails with DotnetToolSettings.xml"
 
