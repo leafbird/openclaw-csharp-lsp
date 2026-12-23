@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [1.2.1] - 2026-12-23
 
 ### Fixed
 - `workspace-symbols` without a file always failed with "Unsupported file type"; it now defaults to C#
