@@ -91,12 +91,7 @@ dotnet tool install --global csharp-ls --version 0.20.0
 
 ### Socket connection refused
 
-**Cause**: Daemon died but left socket/pid files behind.
-
-```bash
-rm -f ~/.cache/lsp-query/daemon.sock ~/.cache/lsp-query/daemon.sock.pid
-lsp-query hover your_file.cs 1 1  # Will start fresh daemon
-```
+**Cause**: The daemon exited just before the query reached it. Run the query again: it replaces the socket and pid files the dead daemon left behind and starts a new daemon.
 
 ## Debug Mode
 

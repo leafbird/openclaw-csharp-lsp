@@ -15,7 +15,7 @@
 #
 # 사용법:
 #   bash setup.sh
-#   bash setup.sh --verify    # 셋업 후 간단한 동작 테스트까지 수행
+#   bash setup.sh --verify    # 셋업 후 간단한 동작 테스트까지 수행 (전용 데몬 사용)
 #
 
 set -euo pipefail
@@ -268,8 +268,39 @@ if [[ "${1:-}" == "--verify" ]]; then
     echo "═══════════════════════════════════════════"
     echo ""
 
+    # 사용자의 데몬과 LSP_* 설정에서 격리한다.
+    # macOS 의 $TMPDIR 은 길어서 소켓 경로 제한(104바이트)에 걸릴 수 있으므로 /tmp 를 쓴다.
+    unset LSP_SERVER LSP_DEBUG_LOG LSP_TIMEOUT
     TEST_DIR=$(mktemp -d /tmp/csharp-lsp-test.XXXXXX)
-    trap 'rm -rf "$TEST_DIR"' EXIT
+    export LSP_SOCK="$TEST_DIR/daemon.sock"
+    export LSP_WORKSPACE="$TEST_DIR/Verify"
+    QUERY_STARTED=false
+
+    cleanup_verify() {
+        trap '' HUP INT TERM
+        local pid="" i
+        # 쿼리가 막 중단됐다면 데몬이 아직 pid 파일을 쓰지 못했을 수 있다.
+        if [ "$QUERY_STARTED" = true ]; then
+            for i in {1..20}; do
+                pid=$(cat "$LSP_SOCK.pid" 2>/dev/null || true)
+                [ -z "$pid" ] || break
+                sleep 0.1
+            done
+        fi
+        # 데몬은 요청을 하나씩 처리하므로 shutdown 요청은 로딩이 끝날 때까지 막힌다.
+        if [ -n "$pid" ] && kill "$pid" 2>/dev/null; then
+            for i in {1..150}; do
+                kill -0 "$pid" 2>/dev/null || break
+                sleep 0.1
+            done
+            kill -9 "$pid" 2>/dev/null || true
+        fi
+        rm -rf "$TEST_DIR"
+    }
+    trap cleanup_verify EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
 
     # 미니 C# 프로젝트 생성
     info "테스트 프로젝트 생성 중..."
@@ -303,10 +334,8 @@ CSEOF
     dotnet restore "$TEST_DIR/Verify" -q 2>/dev/null || true
 
     info "LSP 쿼리 테스트 (첫 실행은 30초+ 소요)..."
-    "$LSP_CMD" shutdown 2>/dev/null || true
-    rm -f "$CACHE_DIR/daemon.sock" "$CACHE_DIR/daemon.sock.pid"
-
-    RESULT=$(LSP_WORKSPACE="$TEST_DIR/Verify" "$LSP_CMD" hover "$TEST_DIR/Verify/Program.cs" 4 16 2>&1)
+    QUERY_STARTED=true
+    RESULT=$("$LSP_CMD" hover "$TEST_DIR/Verify/Program.cs" 4 16 2>&1) || true
 
     if echo "$RESULT" | grep -q "Calculator.Add"; then
         ok "hover 테스트 통과: $RESULT"
@@ -315,9 +344,7 @@ CSEOF
     else
         fail "hover 테스트 실패"
         info "결과: $RESULT"
-        info "lsp-query shutdown 후 재시도해보세요."
+        exit 1
     fi
-
-    "$LSP_CMD" shutdown 2>/dev/null || true
     echo ""
 fi

@@ -19,6 +19,7 @@ Options (passed through LSP_SERVER):
   --no-project       act like csharp-ls in a directory without a project
   --exit-on-load     exit at the first request; with --no-project, log the
                      missing project first, like csharp-ls 0.28
+  --hover-text T     answer hover with T
   --log FILE         append this process's pid to FILE on startup
 """
 import argparse
@@ -38,6 +39,7 @@ parser.add_argument("--load-seconds", type=float)
 parser.add_argument("--load-on-demand", action="store_true")
 parser.add_argument("--no-project", action="store_true")
 parser.add_argument("--exit-on-load", action="store_true")
+parser.add_argument("--hover-text")
 parser.add_argument("--log")
 opts = parser.parse_args()
 
@@ -148,7 +150,7 @@ while True:
         text = docs.get(params["textDocument"]["uri"])
         first = text.splitlines()[0] if text else "<not open>"
         send({"jsonrpc": "2.0", "id": mid,
-              "result": {"contents": {"kind": "plaintext", "value": f"first line: {first}"}}})
+              "result": {"contents": {"kind": "plaintext", "value": opts.hover_text or f"first line: {first}"}}})
     elif method == "workspace/symbol":
         send({"jsonrpc": "2.0", "id": mid, "result": [{
             "name": params.get("query", ""), "kind": 5,

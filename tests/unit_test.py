@@ -10,6 +10,7 @@ Usage:
 import importlib.util
 import os
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -245,6 +246,7 @@ case "$1 $2" in
   "tool list") echo "Package Id  Version  Commands"
                [ -z "$FAKE_TOOL" ] || echo "csharp-ls  $FAKE_TOOL  csharp-ls" ;;
   "tool install"|"tool update") echo "$*" >> "$HOME/calls" ;;
+  "restore "*) echo "$2" > "$HOME/restored" ;;
 esac
 """
 
@@ -302,6 +304,115 @@ class SetupTests(unittest.TestCase):
         self.assertIn("dotnet tool update --global csharp-ls --version 0.20.0 --allow-downgrade",
                       res.stdout)
         self.assertNotIn("셋업 완료!", res.stdout)
+
+
+class SetupVerifyTests(unittest.TestCase):
+    """setup.sh --verify next to a daemon on the default socket of a temporary HOME."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self.tmp.name)
+        self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(self.kill_all)
+        tools = self.home / ".dotnet" / "tools"
+        for d in (self.home / "bin", self.home / "scripts", tools):
+            d.mkdir(parents=True)
+        dotnet = self.home / "bin" / "dotnet"
+        dotnet.write_text(FAKE_DOTNET)
+        dotnet.chmod(0o755)
+        self.csharp_ls = tools / "csharp-ls"
+        self.installed_log = self.home / "installed-pids"
+
+        text = (SCRIPT.parent / "setup.sh").read_text(encoding="utf-8")
+        self.assertIn('"/usr/local/bin" ', text)
+        self.setup = self.home / "scripts" / "setup.sh"
+        self.setup.write_text(text.replace('"/usr/local/bin" ', ""), encoding="utf-8")
+        self.script = self.home / "scripts" / "lsp-query.py"
+        shutil.copy(SCRIPT, self.script)
+
+        self.src = self.home / "Program.cs"
+        self.src.write_text("// text\n", encoding="utf-8")
+        self.env = {"HOME": str(self.home), "PATH": f"{self.home}/bin:/usr/bin:/bin",
+                    "FAKE_SDKS": "10.0.203", "FAKE_TOOL": "0.28.0",
+                    "LSP_SERVER": mock_cmd("--log", self.home / "user-pids"),
+                    "LSP_WORKSPACE": str(self.home)}
+        self.pid_file = self.home / ".cache" / "lsp-query" / "daemon.sock.pid"
+        self.shared = self.hover_shared()
+
+    def processes(self):
+        """Pids of the processes that have the temporary HOME in their command line."""
+        out = subprocess.run(["ps", "-axww", "-o", "pid=,command="],
+                             capture_output=True, text=True, check=True).stdout
+        return {int(line.split()[0]) for line in out.splitlines() if str(self.home) in line}
+
+    def kill_all(self):
+        for pid in self.processes():
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    def hover_shared(self):
+        res = subprocess.run([sys.executable, str(self.script), "hover", str(self.src), "1", "1"],
+                             env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertIn("first line: // text", res.stdout, res.stderr)
+        return int(self.pid_file.read_text())
+
+    def install_server(self, *mock_args):
+        self.csharp_ls.write_text(
+            f"#!/bin/sh\nexec {mock_cmd('--log', self.installed_log, *mock_args)}\n")
+        self.csharp_ls.chmod(0o755)
+
+    def start_verify(self, **extra):
+        self.before = self.processes()
+        return subprocess.Popen(
+            ["bash", str(self.setup), "--verify"], env={**self.env, **extra},
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True,
+            # A shell cannot trap SIGINT if it was ignored when the shell started.
+            preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+
+    def assert_only_shared_daemon_left(self):
+        self.assertEqual(self.processes(), self.before)
+        self.assertFalse(Path((self.home / "restored").read_text().strip()).exists())
+        self.assertEqual(self.hover_shared(), self.shared)
+
+    def test_success_keeps_the_shared_daemon(self):
+        self.install_server("--hover-text", "int Calculator.Add(int a, int b)")
+        out, _ = (proc := self.start_verify()).communicate(timeout=60)
+        self.assertEqual(proc.returncode, 0, out)
+        self.assertIn("모든 검증 완료", out)
+        self.assert_only_shared_daemon_left()
+
+    def test_user_environment_is_not_used(self):
+        self.install_server("--hover-text", "int Calculator.Add(int a, int b)")
+        debug_log = self.home / "debug.log"
+        out, _ = (proc := self.start_verify(
+            LSP_SOCK=str(self.pid_file.with_suffix("")), LSP_DEBUG_LOG=str(debug_log),
+            LSP_TIMEOUT="not a number")).communicate(timeout=60)
+        self.assertEqual(proc.returncode, 0, out)
+        self.assertTrue(self.installed_log.exists())
+        self.assertFalse(debug_log.exists())
+        self.assert_only_shared_daemon_left()
+
+    def test_failure_has_a_nonzero_exit_code(self):
+        for args in (["--hover-text", "something else"], ["--die-on", "textDocument/hover"]):
+            with self.subTest(args=args):
+                self.install_server(*args)
+                out, _ = (proc := self.start_verify()).communicate(timeout=60)
+                self.assertNotEqual(proc.returncode, 0, out)
+                self.assertIn("hover 테스트 실패", out)
+                self.assertNotIn("모든 검증 완료", out)
+                self.assert_only_shared_daemon_left()
+
+    def test_ctrl_c_leaves_nothing_behind(self):
+        self.install_server("--hang-on", "textDocument/hover")
+        proc = self.start_verify()
+        self.assertTrue(wait_until(
+            lambda: self.installed_log.exists() and self.installed_log.read_text().strip()))
+        os.killpg(proc.pid, signal.SIGINT)
+        out, _ = proc.communicate(timeout=60)
+        self.assertEqual(proc.returncode, 130, out)
+        self.assert_only_shared_daemon_left()
 
 
 class DaemonProcessTests(unittest.TestCase):
@@ -396,6 +507,14 @@ class DaemonProcessTests(unittest.TestCase):
         self.assertIn("shutdown csharp", self.cli("shutdown", "csharp").stdout)
         self.assertIn("No active servers", self.cli("servers").stdout)
         self.assertEqual(self.hover(), pid)
+
+    def test_query_after_a_killed_daemon_starts_a_new_one(self):
+        old = self.hover()
+        os.kill(old, signal.SIGKILL)
+        self.assertTrue(wait_until(lambda: not is_running(old)))
+        self.assertTrue(self.sock.exists())
+        self.assertTrue(self.pid_file.exists())
+        self.assertNotEqual(self.hover(), old)
 
     def test_old_daemon_leaves_files_of_new_daemon(self):
         old = self.hover()

@@ -50,7 +50,7 @@ git clone https://github.com/leafbird/openclaw-csharp-lsp.git skills/csharp-lsp
 bash skills/csharp-lsp/scripts/setup.sh --verify
 ```
 
-The setup script is **idempotent** — safe to run multiple times.
+The setup script is **idempotent** — safe to run multiple times. `--verify` tests with its own temporary daemon and leaves a running one alone.
 
 ### Use
 
