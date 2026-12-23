@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- The daemon wrote its pid file through an existing symlink. With `LSP_SOCK` in a directory shared with other users, one of them could have made it overwrite a file of yours. It now always creates a new file, readable only by you
+
 ## [1.2.3] - 2026-12-23
 
 ### Fixed

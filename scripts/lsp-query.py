@@ -800,6 +800,17 @@ def _release_daemon_files(sock_path, sock_id, pid_path):
         pass
 
 
+def _write_pid_file(pid_path):
+    """Write our pid to a new file, never through an existing symlink."""
+    try:
+        os.unlink(pid_path)
+    except FileNotFoundError:
+        pass
+    fd = os.open(pid_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(str(os.getpid()))
+
+
 def _run_daemon():
     """Run the LSP daemon."""
     sock_path = _sock_path()
@@ -830,8 +841,7 @@ def _run_daemon():
     try:
         signal.signal(signal.SIGTERM, _shutdown_handler)
         signal.signal(signal.SIGINT, _shutdown_handler)
-        with open(pid_path, "w") as f:
-            f.write(str(os.getpid()))
+        _write_pid_file(pid_path)
 
         stopping = False
         while not stopping:

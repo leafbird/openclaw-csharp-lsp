@@ -516,6 +516,32 @@ class DaemonProcessTests(unittest.TestCase):
         self.assertTrue(self.pid_file.exists())
         self.assertNotEqual(self.hover(), old)
 
+    def test_pid_file_is_not_written_through_a_symlink(self):
+        target = self.root / "target"
+        for content in (None, "keep"):
+            with self.subTest(content=content):
+                if content is not None:
+                    target.write_text(content)
+                self.pid_file.symlink_to(target)
+                # Started directly: a query would first remove a link to an existing file.
+                daemon = subprocess.Popen(
+                    [sys.executable, "-c", "import runpy, sys; "
+                     "runpy.run_path(sys.argv[1])['_run_daemon']()", str(SCRIPT)],
+                    env=self.env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self.daemons.add(daemon.pid)
+                try:
+                    self.assertTrue(wait_until(
+                        lambda: self.pid_file.exists()
+                        and self.pid_file.read_text() == str(daemon.pid)))
+                    self.assertFalse(self.pid_file.is_symlink())
+                    self.assertEqual(self.pid_file.stat().st_mode & 0o777, 0o600)
+                    self.assertEqual(target.read_text() if target.exists() else None, content)
+                finally:
+                    daemon.terminate()
+                    daemon.wait(timeout=10)
+                    self.pid_file.unlink(missing_ok=True)
+                    target.unlink(missing_ok=True)
+
     def test_old_daemon_leaves_files_of_new_daemon(self):
         old = self.hover()
         self.sock.unlink()
