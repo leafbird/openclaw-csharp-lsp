@@ -24,10 +24,11 @@ Usage:
 Lines and columns are 1-indexed (human-friendly).
 
 Environment:
-    LSP_WORKSPACE   Override workspace root (default: git root or cwd)
-    LSP_SERVER      Override LSP server command for ALL languages
-    LSP_TIMEOUT     Server idle timeout in seconds (default: 300)
-    LSP_LANG        Force a specific language (bypass auto-detection)
+    LSP_WORKSPACE   Override workspace root (default: git root or cwd).
+                    Read on every call, so one daemon can serve several workspaces.
+    LSP_SERVER      Override LSP server command for ALL languages (read by the daemon)
+    LSP_TIMEOUT     Server idle timeout in seconds (default: 300, read by the daemon)
+    LSP_LANG        Force a specific language (bypass auto-detection, read on every call)
 """
 
 import json
@@ -230,7 +231,7 @@ class LSPClient:
         self._proc = None
         self._reader_thread = None
         self._initialized = False
-        self._open_files = set()
+        self._open_files = {}  # uri -> (mtime_ns, size) of the text we sent
         self._diagnostics = {}
 
     def start(self):
@@ -340,7 +341,23 @@ class LSPClient:
 
     def _open_file(self, filepath):
         furi = uri(filepath)
+        try:
+            st = os.stat(filepath)
+            stamp = (st.st_mtime_ns, st.st_size)
+        except FileNotFoundError:
+            stamp = None
         if furi in self._open_files:
+            if self._open_files[furi] == stamp:
+                return furi
+            # The file changed (or was deleted) on disk since we sent it. Close
+            # and reopen it so the server answers from the current contents
+            # instead of the snapshot it got on the first query.
+            self._send_notification("textDocument/didClose", {
+                "textDocument": {"uri": furi},
+            })
+            del self._open_files[furi]
+            self._diagnostics.pop(furi, None)
+        if stamp is None:
             return furi
         try:
             text = Path(filepath).read_text(encoding="utf-8", errors="replace")
@@ -355,7 +372,7 @@ class LSPClient:
                 "text": text,
             }
         })
-        self._open_files.add(furi)
+        self._open_files[furi] = stamp
         # Wait for server to process the file. Roslyn-based servers (e.g. csharp-ls)
         # need time to load the project and compile. Wait until diagnostics arrive
         # for this file, or up to a timeout.
@@ -615,6 +632,7 @@ _COMPLETION_KINDS = {
 
 SOCK_DIR = os.path.expanduser("~/.cache/lsp-query")
 DEFAULT_TIMEOUT = 300
+DEFAULT_LANG = "csharp"  # used when a command has no file to detect from
 
 
 def _sock_path():
@@ -642,20 +660,25 @@ def _idle_timeout():
 
 
 class MultiLangDaemon:
-    """Manages multiple LSP clients, one per language. Lazy-starts servers on demand."""
+    """Manages LSP clients, one per (language, workspace). Lazy-starts servers on demand.
 
-    def __init__(self, workspace):
-        self.workspace = workspace
-        self._clients = {}  # lang -> LSPClient
-        self._last_used = {}  # lang -> timestamp
+    The workspace comes with every request, so changing LSP_WORKSPACE (or the
+    git root) takes effect immediately instead of being fixed when the daemon
+    was forked.
+    """
+
+    def __init__(self):
+        self._clients = {}  # (lang, workspace) -> LSPClient
+        self._last_used = {}  # (lang, workspace) -> timestamp
         self._lock = threading.Lock()
 
-    def get_client(self, lang):
-        """Get or start an LSP client for the given language."""
+    def get_client(self, lang, workspace):
+        """Get or start an LSP client for the given language and workspace."""
+        key = (lang, os.path.abspath(workspace))
         with self._lock:
-            if lang in self._clients:
-                self._last_used[lang] = time.time()
-                return self._clients[lang]
+            if key in self._clients:
+                self._last_used[key] = time.time()
+                return self._clients[key]
 
             server_cmd = get_server_cmd(lang)
             if not server_cmd:
@@ -663,49 +686,58 @@ class MultiLangDaemon:
                 install_hint = cfg.get("install", "unknown")
                 return None, f"Server not found for '{lang}'. Install with: {install_hint}"
 
-            client = LSPClient(self.workspace, server_cmd, lang=lang)
+            client = LSPClient(key[1], server_cmd, lang=lang)
             try:
                 client.start()
             except Exception as e:
                 return None, f"Failed to start {lang} server: {e}"
 
-            self._clients[lang] = client
-            self._last_used[lang] = time.time()
+            self._clients[key] = client
+            self._last_used[key] = time.time()
             return client
 
-    def shutdown_lang(self, lang):
+    def _shutdown_key(self, key):
         with self._lock:
-            client = self._clients.pop(lang, None)
-            self._last_used.pop(lang, None)
+            client = self._clients.pop(key, None)
+            self._last_used.pop(key, None)
         if client:
             client.shutdown()
             return True
         return False
 
+    def shutdown_lang(self, lang):
+        """Stop every server for this language, in all workspaces."""
+        with self._lock:
+            keys = [k for k in self._clients if k[0] == lang]
+        stopped = False
+        for key in keys:
+            stopped = self._shutdown_key(key) or stopped
+        return stopped
+
     def shutdown_all(self):
         with self._lock:
-            langs = list(self._clients.keys())
-        for lang in langs:
-            self.shutdown_lang(lang)
+            keys = list(self._clients.keys())
+        for key in keys:
+            self._shutdown_key(key)
 
     def cleanup_idle(self, timeout):
         """Shut down servers that have been idle longer than timeout."""
         now = time.time()
         with self._lock:
-            idle_langs = [
-                lang for lang, ts in self._last_used.items()
+            idle_keys = [
+                key for key, ts in self._last_used.items()
                 if now - ts > timeout
             ]
-        for lang in idle_langs:
-            self.shutdown_lang(lang)
+        for key in idle_keys:
+            self._shutdown_key(key)
 
     def active_servers(self):
-        """Return list of (lang, uptime_seconds) for active servers."""
+        """Return list of (lang, workspace, idle_seconds) for active servers."""
         now = time.time()
         with self._lock:
             return [
-                (lang, now - self._last_used.get(lang, now))
-                for lang in self._clients
+                (lang, ws, now - self._last_used.get((lang, ws), now))
+                for (lang, ws) in self._clients
             ]
 
     @property
@@ -722,8 +754,7 @@ def _run_daemon():
     if os.path.exists(sock_path):
         os.unlink(sock_path)
 
-    workspace = _workspace_root()
-    daemon = MultiLangDaemon(workspace)
+    daemon = MultiLangDaemon()
 
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     server.bind(sock_path)
@@ -807,8 +838,8 @@ def _handle_request(daemon, req):
         if not active:
             return {"result": "No active servers"}
         lines = []
-        for lang, idle in active:
-            lines.append(f"  {lang:15s}  idle {idle:.0f}s")
+        for lang, ws, idle in active:
+            lines.append(f"  {lang:15s}  idle {idle:4.0f}s  {ws}")
         return {"result": "\n".join(lines)}
     if cmd == "languages":
         lines = []
@@ -821,14 +852,20 @@ def _handle_request(daemon, req):
 
     # Commands that need a file -> language resolution.
     filepath = req.get("file")
-    forced_lang = req.get("language") or os.environ.get("LSP_LANG")
-    lang = forced_lang or (detect_language(filepath) if filepath else None)
+    # LSP_LANG and LSP_WORKSPACE are read by the CLI on every call and sent
+    # with the request. The daemon's own environment is a frozen copy of
+    # whichever call forked it, so it is not consulted here.
+    lang = req.get("language") or (detect_language(filepath) if filepath else None)
+    if not lang and cmd == "workspace-symbols":
+        # No file to infer the language from; this skill is for C#.
+        lang = DEFAULT_LANG
 
     if not lang:
         ext = Path(filepath).suffix if filepath else "?"
         return {"error": f"Unsupported file type: {ext}. Use LSP_LANG=<language> to force. Supported: {', '.join(sorted(LANGUAGES.keys()))}"}
 
-    result = daemon.get_client(lang)
+    workspace = req.get("workspace") or _workspace_root()
+    result = daemon.get_client(lang, workspace)
     if isinstance(result, tuple):
         # Error case: (None, error_message)
         return {"error": result[1]}
@@ -950,11 +987,12 @@ Management:
 
 Lines and columns are 1-indexed. Language is auto-detected from file extension.
 
-Supported: python, typescript/js, rust, go, c/c++, bash, java, css, html, json
+Supported: csharp, python, typescript/js, rust, go, c/c++, bash, java, css, html, json
+workspace-symbols has no file to detect from and defaults to csharp.
 
 Environment:
-  LSP_WORKSPACE   Workspace root (default: git root or cwd)
-  LSP_SERVER      Override server command for all languages
+  LSP_WORKSPACE   Workspace root (default: git root or cwd), read on every call
+  LSP_SERVER      Override server command for all languages (read by the daemon)
   LSP_LANG        Force a specific language (bypass auto-detection)
   LSP_TIMEOUT     Daemon idle timeout in seconds (default: 300)
 """
@@ -1000,7 +1038,9 @@ def main():
 
     _ensure_daemon()
 
-    request = {"command": cmd}
+    request = {"command": cmd, "workspace": _workspace_root()}
+    if os.environ.get("LSP_LANG"):
+        request["language"] = os.environ["LSP_LANG"]
 
     if cmd in ("definition", "references", "hover", "completions", "signature"):
         if len(sys.argv) < 5:

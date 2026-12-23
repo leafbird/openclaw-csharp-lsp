@@ -14,5 +14,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Run unit tests (mock LSP server)
+        run: python3 tests/unit_test.py
+
       - name: Run integration tests
         run: bash tests/test.sh

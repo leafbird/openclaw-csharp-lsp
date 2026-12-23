@@ -8,7 +8,9 @@
 #   2. csharp-ls 설치 (이미 있으면 스킵)
 #   3. ~/.dotnet/tools PATH 등록 (이미 있으면 스킵)
 #   4. lsp-query 심볼릭 링크 생성 (이미 있으면 스킵)
-#   5. puppeteer 캐시 디렉토리 생성 (데몬용)
+#      /usr/local/bin 에 쓸 수 있으면 그곳, 아니면 ~/.local/bin.
+#      sudo 는 쓰지 않고, 이미 있는 다른 파일은 덮어쓰지 않습니다.
+#   5. 캐시 디렉토리 생성 (데몬 소켓용)
 #   6. 동작 검증 (선택)
 #
 # 사용법:
@@ -23,7 +25,7 @@ SKILL_DIR="$(dirname "$SCRIPT_DIR")"
 LSP_QUERY="$SCRIPT_DIR/lsp-query.py"
 CSHARP_LS_VERSION="0.20.0"
 DOTNET_TOOLS="$HOME/.dotnet/tools"
-SYMLINK_PATH="/usr/local/bin/lsp-query"
+LINK_DIRS=("/usr/local/bin" "$HOME/.local/bin")
 CACHE_DIR="$HOME/.cache/lsp-query"
 
 GREEN='\033[0;32m'
@@ -123,30 +125,48 @@ fi
 
 chmod +x "$LSP_QUERY" 2>/dev/null || true
 
-if [ -L "$SYMLINK_PATH" ] && [ "$(readlink -f "$SYMLINK_PATH")" = "$(readlink -f "$LSP_QUERY")" ]; then
-    skip "$SYMLINK_PATH → $LSP_QUERY"
-elif [ -w "$(dirname "$SYMLINK_PATH")" ] 2>/dev/null; then
-    ln -sf "$LSP_QUERY" "$SYMLINK_PATH"
-    ok "$SYMLINK_PATH → $LSP_QUERY"
-else
-    # sudo 필요
-    if command -v sudo &>/dev/null; then
-        info "심볼릭 링크 생성에 sudo가 필요합니다..."
-        if [ -n "${SUDO_PASS:-}" ]; then
-            echo "$SUDO_PASS" | sudo -S ln -sf "$LSP_QUERY" "$SYMLINK_PATH" 2>/dev/null
-            ok "$SYMLINK_PATH → $LSP_QUERY (sudo)"
-        elif sudo -n true 2>/dev/null; then
-            sudo ln -sf "$LSP_QUERY" "$SYMLINK_PATH"
-            ok "$SYMLINK_PATH → $LSP_QUERY (sudo)"
-        else
-            fail "sudo 권한 없이 $SYMLINK_PATH 에 링크를 만들 수 없습니다."
-            info "수동 실행: sudo ln -sf $LSP_QUERY $SYMLINK_PATH"
-            info "또는 다른 경로에 링크: ln -sf $LSP_QUERY ~/.local/bin/lsp-query"
-        fi
-    else
-        fail "$SYMLINK_PATH 에 쓰기 권한이 없습니다."
-        info "수동 실행: sudo ln -sf $LSP_QUERY $SYMLINK_PATH"
+# 우리 스크립트를 가리키는 링크인지 확인
+is_our_link() {
+    [ -L "$1" ] && [ "$(readlink -f "$1")" = "$(readlink -f "$LSP_QUERY")" ]
+}
+
+LSP_CMD=""
+for dir in "${LINK_DIRS[@]}"; do
+    target="$dir/lsp-query"
+    if is_our_link "$target"; then
+        skip "$target → $LSP_QUERY"
+        LSP_CMD="$target"
+        break
     fi
+    if [ -e "$target" ] || [ -L "$target" ]; then
+        # 다른 파일이나 다른 곳을 가리키는 링크는 건드리지 않음
+        fail "$target 이(가) 이미 있고 이 스킬을 가리키지 않습니다. 덮어쓰지 않습니다."
+        info "확인: ls -l $target"
+        continue
+    fi
+    if [ "$dir" = "$HOME/.local/bin" ]; then
+        mkdir -p "$dir"
+    fi
+    if [ -d "$dir" ] && [ -w "$dir" ]; then
+        ln -s "$LSP_QUERY" "$target"
+        ok "$target → $LSP_QUERY"
+        LSP_CMD="$target"
+        break
+    fi
+done
+
+if [ -z "$LSP_CMD" ]; then
+    fail "lsp-query 링크를 만들 수 있는 위치가 없습니다."
+    info "수동 실행: ln -s $LSP_QUERY ~/.local/bin/lsp-query"
+    LSP_CMD="$LSP_QUERY"
+else
+    case ":$PATH:" in
+        *":$(dirname "$LSP_CMD"):"*) ;;
+        *)
+            info "$(dirname "$LSP_CMD") 가 PATH 에 없습니다. 셸 설정에 추가하세요:"
+            info "  export PATH=\"$(dirname "$LSP_CMD"):\$PATH\""
+            ;;
+    esac
 fi
 
 # ─────────────────────────────────────────────
@@ -183,7 +203,7 @@ if [[ "${1:-}" == "--verify" ]]; then
     echo ""
 
     TEST_DIR=$(mktemp -d /tmp/csharp-lsp-test.XXXXXX)
-    trap "rm -rf $TEST_DIR" EXIT
+    trap 'rm -rf "$TEST_DIR"' EXIT
 
     # 미니 C# 프로젝트 생성
     info "테스트 프로젝트 생성 중..."
@@ -217,10 +237,10 @@ CSEOF
     dotnet restore "$TEST_DIR/Verify" -q 2>/dev/null || true
 
     info "LSP 쿼리 테스트 (첫 실행은 30초+ 소요)..."
-    lsp-query shutdown 2>/dev/null || true
+    "$LSP_CMD" shutdown 2>/dev/null || true
     rm -f "$CACHE_DIR/daemon.sock" "$CACHE_DIR/daemon.sock.pid"
 
-    RESULT=$(LSP_WORKSPACE="$TEST_DIR/Verify" lsp-query hover "$TEST_DIR/Verify/Program.cs" 4 16 2>&1)
+    RESULT=$(LSP_WORKSPACE="$TEST_DIR/Verify" "$LSP_CMD" hover "$TEST_DIR/Verify/Program.cs" 4 16 2>&1)
 
     if echo "$RESULT" | grep -q "Calculator.Add"; then
         ok "hover 테스트 통과: $RESULT"
@@ -232,6 +252,6 @@ CSEOF
         info "lsp-query shutdown 후 재시도해보세요."
     fi
 
-    lsp-query shutdown 2>/dev/null || true
+    "$LSP_CMD" shutdown 2>/dev/null || true
     echo ""
 fi

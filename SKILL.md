@@ -49,7 +49,7 @@ What it does:
 1. Checks for .NET SDK
 2. Installs `csharp-ls` via `dotnet tool install --global`
 3. Registers `~/.dotnet/tools` in PATH
-4. Creates `lsp-query` symlink
+4. Links `lsp-query` into `/usr/local/bin` if writable, otherwise `~/.local/bin` (never uses sudo, never overwrites an existing file)
 5. Creates cache directory
 
 ## Usage
@@ -70,7 +70,7 @@ lsp-query hover src/Services/AuthService.cs 30 22
 # List symbols in a file
 lsp-query symbols src/Program.cs
 
-# Search symbols across workspace
+# Search symbols across workspace (C# by default)
 lsp-query workspace-symbols "UserService"
 
 # Compiler diagnostics
@@ -84,6 +84,8 @@ lsp-query shutdown
 ```
 
 Line/column numbers are **1-indexed**.
+
+`LSP_WORKSPACE` is read on every call, so switching it to another solution works without restarting the daemon. Files edited after a query are re-read automatically.
 
 ## Architecture
 
