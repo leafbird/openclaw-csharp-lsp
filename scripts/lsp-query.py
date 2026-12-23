@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
 """
-Multi-language LSP client for AI agent code navigation.
+C# code navigation for AI agents, using csharp-ls.
 
-Manages per-language background daemons (pyright for Python, typescript-language-server
-for JS/TS, rust-analyzer for Rust, gopls for Go, clangd for C/C++, bash-language-server
-for shell scripts). Auto-detects language from file extension and routes to the correct
-daemon. Each daemon idles out independently after a configurable timeout.
+A background daemon keeps one csharp-ls process per workspace and shuts it
+down after a configurable idle time.
 
 Usage:
     lsp-query definition <file> <line> <col>
@@ -17,18 +15,18 @@ Usage:
     lsp-query signature <file> <line> <col>
     lsp-query rename <file> <line> <col> <new_name>
     lsp-query workspace-symbols <query>
-    lsp-query servers                              List running language daemons
-    lsp-query shutdown [language]                   Stop the daemon, or only one language server
-    lsp-query languages                             Show supported languages
+    lsp-query servers                              List running servers
+    lsp-query shutdown [csharp]                     Stop the daemon, or only the servers
 
 Lines and columns are 1-indexed (human-friendly).
 
 Environment:
     LSP_WORKSPACE   Override workspace root (default: git root or cwd).
                     Read on every call, so one daemon can serve several workspaces.
-    LSP_SERVER      Override LSP server command for ALL languages (read by the daemon)
+    LSP_SERVER      Command to run instead of csharp-ls. It is executed as given
+                    (read by the daemon)
     LSP_TIMEOUT     Server idle timeout in seconds (default: 300, read by the daemon)
-    LSP_LANG        Force a specific language (bypass auto-detection, read on every call)
+    LSP_DEBUG_LOG   Append a debug log to this file (default: no log, read by the daemon)
 """
 
 import json
@@ -44,129 +42,41 @@ from pathlib import Path
 from urllib.parse import quote, unquote_to_bytes
 
 
-# ---------------------------------------------------------------------------
-# Language configuration
-# ---------------------------------------------------------------------------
-
-LANGUAGES = {
-    "csharp": {
-        "extensions": {".cs", ".csx"},
-        "server_cmd": ["csharp-ls"],
-        "lang_id": "csharp",
-        "install": "dotnet tool install --global csharp-ls",
-    },
-    "python": {
-        "extensions": {".py", ".pyi", ".pyx"},
-        "server_cmd": ["pyright-langserver", "--stdio"],
-        "lang_id": "python",
-        "install": "npm install -g pyright",
-    },
-    "typescript": {
-        "extensions": {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"},
-        "server_cmd": ["typescript-language-server", "--stdio"],
-        "lang_id_map": {
-            ".ts": "typescript",
-            ".tsx": "typescriptreact",
-            ".js": "javascript",
-            ".jsx": "javascriptreact",
-            ".mjs": "javascript",
-            ".cjs": "javascript",
-        },
-        "lang_id": "typescript",
-        "install": "npm install -g typescript-language-server typescript",
-    },
-    "rust": {
-        "extensions": {".rs"},
-        "server_cmd": ["rust-analyzer"],
-        "lang_id": "rust",
-        "install": "rustup component add rust-analyzer",
-    },
-    "go": {
-        "extensions": {".go"},
-        "server_cmd": ["gopls", "serve"],
-        "lang_id": "go",
-        "install": "go install golang.org/x/tools/gopls@latest",
-    },
-    "c": {
-        "extensions": {".c", ".h", ".cpp", ".cxx", ".cc", ".hpp", ".hxx", ".hh"},
-        "server_cmd": ["clangd"],
-        "lang_id_map": {
-            ".c": "c", ".h": "c",
-            ".cpp": "cpp", ".cxx": "cpp", ".cc": "cpp",
-            ".hpp": "cpp", ".hxx": "cpp", ".hh": "cpp",
-        },
-        "lang_id": "c",
-        "install": "apt install clangd  # or brew install llvm",
-    },
-    "bash": {
-        "extensions": {".sh", ".bash", ".zsh"},
-        "server_cmd": ["bash-language-server", "start"],
-        "lang_id": "shellscript",
-        "install": "npm install -g bash-language-server",
-    },
-    "java": {
-        "extensions": {".java"},
-        "server_cmd": ["jdtls"],
-        "lang_id": "java",
-        "install": "https://github.com/eclipse-jdtls/eclipse.jdt.ls#installation",
-    },
-    "css": {
-        "extensions": {".css", ".scss", ".less"},
-        "server_cmd": ["vscode-css-language-server", "--stdio"],
-        "lang_id_map": {
-            ".css": "css", ".scss": "scss", ".less": "less",
-        },
-        "lang_id": "css",
-        "install": "npm install -g vscode-langservers-extracted",
-    },
-    "html": {
-        "extensions": {".html", ".htm"},
-        "server_cmd": ["vscode-html-language-server", "--stdio"],
-        "lang_id": "html",
-        "install": "npm install -g vscode-langservers-extracted",
-    },
-    "json": {
-        "extensions": {".json", ".jsonc"},
-        "server_cmd": ["vscode-json-language-server", "--stdio"],
-        "lang_id": "json",
-        "install": "npm install -g vscode-langservers-extracted",
-    },
-}
-
-# Build extension -> language lookup.
-_EXT_TO_LANG = {}
-for _lang, _cfg in LANGUAGES.items():
-    for _ext in _cfg["extensions"]:
-        _EXT_TO_LANG[_ext] = _lang
+EXTENSIONS = (".cs", ".csx")
+DEBUG_LOG = os.environ.get("LSP_DEBUG_LOG")
 
 
-def detect_language(filepath):
-    """Detect language from file extension."""
-    ext = Path(filepath).suffix.lower()
-    return _EXT_TO_LANG.get(ext)
+def check_file(filepath):
+    """Return an error message if the file is not C#, else None."""
+    ext = Path(filepath).suffix
+    if ext.lower() in EXTENSIONS:
+        return None
+    return f"Unsupported file type: {ext or filepath}. Only C# files ({', '.join(EXTENSIONS)}) are supported"
 
 
-def get_lang_id(filepath, lang):
-    """Get the LSP languageId for a specific file."""
-    cfg = LANGUAGES.get(lang, {})
-    ext = Path(filepath).suffix.lower()
-    lang_id_map = cfg.get("lang_id_map", {})
-    return lang_id_map.get(ext, cfg.get("lang_id", lang))
+def check_shutdown_target(target):
+    if target in (None, "csharp"):
+        return None
+    return f"Unknown language: {target}. Use 'shutdown csharp' or 'shutdown'"
 
 
-def get_server_cmd(lang):
-    """Get the server command for a language, checking if the binary exists."""
+def get_server_cmd():
+    """Get the server command, or None if csharp-ls is not installed."""
     override = os.environ.get("LSP_SERVER")
     if override:
         return override.split()
-    cfg = LANGUAGES.get(lang)
-    if not cfg:
-        return None
-    cmd = cfg["server_cmd"]
-    binary = cmd[0]
-    if shutil.which(binary):
-        return cmd
-    return None
+    return ["csharp-ls"] if shutil.which("csharp-ls") else None
+
+
+def debug_log(text):
+    if not DEBUG_LOG:
+        return
+    try:
+        fd = os.open(DEBUG_LOG, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        with os.fdopen(fd, "ab") as f:
+            f.write((text + "\n").encode("utf-8", errors="replace"))
+    except OSError:
+        pass  # a broken log must not break the query
 
 
 # ---------------------------------------------------------------------------
@@ -233,10 +143,9 @@ class ServerDiedError(Exception):
 
 
 class LSPClient:
-    def __init__(self, workspace, server_cmd, lang="python"):
+    def __init__(self, workspace, server_cmd):
         self.workspace = os.path.abspath(workspace)
         self.server_cmd = server_cmd
-        self.lang = lang
         self._id = 0
         self._pending = {}
         self._lock = threading.Lock()
@@ -265,7 +174,7 @@ class LSPClient:
         except subprocess.TimeoutExpired:
             code = None
         detail = "connection closed" if code is None else f"exit code {code}"
-        return ServerDiedError(f"{self.lang} server died ({detail})")
+        return ServerDiedError(f"csharp server died ({detail})")
 
     def start(self):
         self._proc = subprocess.Popen(
@@ -319,8 +228,7 @@ class LSPClient:
         """Respond to server-to-client requests (e.g. client/registerCapability)."""
         rid = msg["id"]
         method = msg.get("method", "")
-        with open("/tmp/lsp-query-debug.log", "a") as _dbg:
-            _dbg.write(f"[srv-req] {method} id={rid}\n")
+        debug_log(f"[srv-req] {method} id={rid}")
         response = {"jsonrpc": "2.0", "id": rid, "result": None}
         try:
             data = encode_msg(response)
@@ -328,17 +236,14 @@ class LSPClient:
                 self._proc.stdin.write(data)
                 self._proc.stdin.flush()
         except Exception as e:
-            with open("/tmp/lsp-query-debug.log", "a") as _dbg:
-                _dbg.write(f"[srv-req-err] {method}: {e}\n")
+            debug_log(f"[srv-req-err] {method}: {e}")
 
     def _handle_notification(self, msg):
         method = msg.get("method", "")
-        with open("/tmp/lsp-query-debug.log", "a") as _dbg:
-            _dbg.write(f"[notif] {method}\n")
-            if method == "textDocument/publishDiagnostics":
-                _dbg.write(f"  uri={msg.get('params',{}).get('uri','')}\n")
+        debug_log(f"[notif] {method}")
         if method == "textDocument/publishDiagnostics":
             params = msg.get("params", {})
+            debug_log(f"  uri={params.get('uri', '')}")
             self._diagnostics[path_from_uri(params.get("uri", ""))] = params.get("diagnostics", [])
         elif method == "$/progress":
             params = msg.get("params", {})
@@ -393,7 +298,8 @@ class LSPClient:
             raise self._died() from e
 
     def wait_until_loaded(self):
-        """Wait for csharp-ls to load the solution; other servers return at once.
+        """Wait for csharp-ls to load the solution. An LSP_SERVER that does not
+        identify itself as csharp-ls is not waited for.
 
         While loading, csharp-ls up to 0.21 ignores didOpen and answers queries
         with empty results. Newer versions hold the answers back until they
@@ -412,7 +318,7 @@ class LSPClient:
                     self._awaiting_load = False
                 elif waited > LOAD_TIMEOUT:
                     raise ServerNotReadyError(
-                        f"{self.lang} server is still loading the solution "
+                        f"csharp server is still loading the solution "
                         f"({self._load_status}). Run the query again to keep waiting")
             elif waited > LOAD_SIGNAL_TIMEOUT:
                 self._awaiting_load = False
@@ -420,8 +326,6 @@ class LSPClient:
                 time.sleep(0.1)
 
     def _initialize(self):
-        # Other servers would change what they send if we advertised this.
-        window = {"workDoneProgress": True} if self.lang == "csharp" else {}
         result = self._send_request("initialize", {
             "processId": os.getpid(),
             "rootUri": uri(self.workspace),
@@ -440,7 +344,7 @@ class LSPClient:
                 "workspace": {
                     "symbol": {"dynamicRegistration": False},
                 },
-                "window": window,
+                "window": {"workDoneProgress": True},
             },
         }, timeout=60)
         info = ((result or {}).get("result") or {}).get("serverInfo") or {}
@@ -481,11 +385,10 @@ class LSPClient:
             text = Path(filepath).read_text(encoding="utf-8", errors="replace")
         except FileNotFoundError:
             return furi
-        lang_id = get_lang_id(filepath, self.lang)
         self._send_notification("textDocument/didOpen", {
             "textDocument": {
                 "uri": furi,
-                "languageId": lang_id,
+                "languageId": "csharp",
                 "version": 1,
                 "text": text,
             }
@@ -754,12 +657,11 @@ _COMPLETION_KINDS = {
 
 
 # ---------------------------------------------------------------------------
-# Multi-language daemon (one LSPClient per language, single process)
+# Daemon (one LSPClient per workspace, single process)
 # ---------------------------------------------------------------------------
 
 SOCK_DIR = os.path.expanduser("~/.cache/lsp-query")
 DEFAULT_TIMEOUT = 300
-DEFAULT_LANG = "csharp"  # used when a command has no file to detect from
 
 
 def _sock_path():
@@ -786,8 +688,8 @@ def _idle_timeout():
     return int(os.environ.get("LSP_TIMEOUT", DEFAULT_TIMEOUT))
 
 
-class MultiLangDaemon:
-    """Manages LSP clients, one per (language, workspace). Lazy-starts servers on demand.
+class Daemon:
+    """Manages LSP clients, one per workspace. Lazy-starts servers on demand.
 
     The workspace comes with every request, so changing LSP_WORKSPACE (or the
     git root) takes effect immediately instead of being fixed when the daemon
@@ -795,13 +697,13 @@ class MultiLangDaemon:
     """
 
     def __init__(self):
-        self._clients = {}  # (lang, workspace) -> LSPClient
-        self._last_used = {}  # (lang, workspace) -> timestamp
+        self._clients = {}  # workspace -> LSPClient
+        self._last_used = {}  # workspace -> timestamp
         self._lock = threading.Lock()
 
-    def get_client(self, lang, workspace):
-        """Get or start an LSP client for the given language and workspace."""
-        key = (lang, os.path.abspath(workspace))
+    def get_client(self, workspace):
+        """Get or start the LSP client for the given workspace."""
+        key = os.path.abspath(workspace)
         with self._lock:
             client = self._clients.get(key)
             if client and client.alive:
@@ -812,18 +714,16 @@ class MultiLangDaemon:
                 self._last_used.pop(key, None)
                 client.kill()
 
-            server_cmd = get_server_cmd(lang)
+            server_cmd = get_server_cmd()
             if not server_cmd:
-                cfg = LANGUAGES.get(lang, {})
-                install_hint = cfg.get("install", "unknown")
-                return None, f"Server not found for '{lang}'. Install with: {install_hint}"
+                return None, "csharp-ls not found. Install it with scripts/setup.sh"
 
-            client = LSPClient(key[1], server_cmd, lang=lang)
+            client = LSPClient(key, server_cmd)
             try:
                 client.start()
             except Exception as e:
                 client.kill()
-                return None, f"Failed to start {lang} server: {e}"
+                return None, f"Failed to start csharp server: {e}"
             except BaseException:
                 # SIGTERM during startup: the client is not registered yet, so
                 # shutdown_all() would miss its process.
@@ -840,23 +740,14 @@ class MultiLangDaemon:
             self._last_used.pop(key, None)
         if client:
             client.shutdown()
-            return True
-        return False
-
-    def shutdown_lang(self, lang):
-        """Stop every server for this language, in all workspaces."""
-        with self._lock:
-            keys = [k for k in self._clients if k[0] == lang]
-        stopped = False
-        for key in keys:
-            stopped = self._shutdown_key(key) or stopped
-        return stopped
 
     def shutdown_all(self):
+        """Stop every server. Returns whether there was one."""
         with self._lock:
-            keys = list(self._clients.keys())
+            keys = list(self._clients)
         for key in keys:
             self._shutdown_key(key)
+        return bool(keys)
 
     def cleanup_idle(self, timeout):
         """Shut down servers that have been idle longer than timeout."""
@@ -870,12 +761,12 @@ class MultiLangDaemon:
             self._shutdown_key(key)
 
     def active_servers(self):
-        """Return list of (lang, workspace, idle_seconds) for active servers."""
+        """Return list of (workspace, idle_seconds) for active servers."""
         now = time.time()
         with self._lock:
             return [
-                (lang, ws, now - self._last_used.get((lang, ws), now))
-                for (lang, ws), client in self._clients.items()
+                (ws, now - self._last_used.get(ws, now))
+                for ws, client in self._clients.items()
                 if client.alive
             ]
 
@@ -905,14 +796,14 @@ def _release_daemon_files(sock_path, sock_id, pid_path):
 
 
 def _run_daemon():
-    """Run the multi-language LSP daemon."""
+    """Run the LSP daemon."""
     sock_path = _sock_path()
     os.makedirs(os.path.dirname(sock_path), exist_ok=True)
 
     if os.path.exists(sock_path):
         os.unlink(sock_path)
 
-    daemon = MultiLangDaemon()
+    daemon = Daemon()
 
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     server.bind(sock_path)
@@ -961,7 +852,7 @@ def _run_daemon():
 
                 request = json.loads(data.decode("utf-8").strip())
                 result = _handle_request(daemon, request)
-                if request.get("command") == "shutdown" and not request.get("language"):
+                if request.get("command") == "shutdown" and request.get("language") is None:
                     stopping = True
                     # Before the reply, so a query sent right after it starts
                     # a new daemon instead of reaching this one.
@@ -986,49 +877,33 @@ def _run_daemon():
 def _handle_request(daemon, req):
     cmd = req.get("command", "")
 
-    # Commands that don't need a language.
     if cmd == "ping":
         return {"result": "pong"}
     if cmd == "shutdown":
-        lang = req.get("language")
-        if lang:
-            ok = daemon.shutdown_lang(lang)
-            return {"result": f"shutdown {lang}" if ok else f"{lang} not running"}
-        daemon.shutdown_all()
-        return {"result": "shutdown all"}
+        target = req.get("language")
+        error = check_shutdown_target(target)
+        if error:
+            return {"error": error}
+        stopped = daemon.shutdown_all()
+        if target is None:
+            return {"result": "shutdown all"}
+        return {"result": "shutdown csharp" if stopped else "csharp not running"}
     if cmd == "servers":
         active = daemon.active_servers()
         if not active:
             return {"result": "No active servers"}
         lines = []
-        for lang, ws, idle in active:
-            lines.append(f"  {lang:15s}  idle {idle:4.0f}s  {ws}")
+        for ws, idle in active:
+            lines.append(f"  {'csharp':15s}  idle {idle:4.0f}s  {ws}")
         return {"result": "\n".join(lines)}
-    if cmd == "languages":
-        lines = []
-        for lang, cfg in sorted(LANGUAGES.items()):
-            exts = ", ".join(sorted(cfg["extensions"]))
-            binary = cfg["server_cmd"][0]
-            installed = "installed" if shutil.which(binary) else "not found"
-            lines.append(f"  {lang:15s}  {exts:35s}  {binary} ({installed})")
-        return {"result": "\n".join(lines)}
-
-    # Commands that need a file -> language resolution.
     filepath = req.get("file")
-    # LSP_LANG and LSP_WORKSPACE are read by the CLI on every call and sent
-    # with the request. The daemon's own environment is a frozen copy of
-    # whichever call forked it, so it is not consulted here.
-    lang = req.get("language") or (detect_language(filepath) if filepath else None)
-    if not lang and cmd == "workspace-symbols":
-        # No file to infer the language from; this skill is for C#.
-        lang = DEFAULT_LANG
-
-    if not lang:
-        ext = Path(filepath).suffix if filepath else "?"
-        return {"error": f"Unsupported file type: {ext}. Use LSP_LANG=<language> to force. Supported: {', '.join(sorted(LANGUAGES.keys()))}"}
+    if filepath:
+        error = check_file(filepath)
+        if error:
+            return {"error": error}
 
     workspace = req.get("workspace") or _workspace_root()
-    result = daemon.get_client(lang, workspace)
+    result = daemon.get_client(workspace)
     if isinstance(result, tuple):
         # Error case: (None, error_message)
         return {"error": result[1]}
@@ -1108,6 +983,35 @@ def _ensure_daemon():
         return False
 
 
+def _daemon_pid():
+    try:
+        return int(Path(_sock_path() + ".pid").read_text().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def _wait_for_exit(pid, timeout):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def _end_old_daemon(pid):
+    """Up to 1.2.1 the daemon survives a shutdown request, so signal it."""
+    if _wait_for_exit(pid, 2):
+        return
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        return
+    _wait_for_exit(pid, 5)
+
+
 def _send_to_daemon(request):
     sock_path = _sock_path()
     conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -1147,21 +1051,23 @@ Navigation:
   workspace-symbols <query>               Search symbols across workspace
 
 Management:
-  languages                               Show supported languages + install status
-  servers                                 List running language server daemons
-  shutdown [language]                     Stop the daemon, or only one language server
+  servers                                 List running servers
+  shutdown [csharp]                       Stop the daemon, or only the servers
 
-Lines and columns are 1-indexed. Language is auto-detected from file extension.
-
-Supported: csharp, python, typescript/js, rust, go, c/c++, bash, java, css, html, json
-workspace-symbols has no file to detect from and defaults to csharp.
+Lines and columns are 1-indexed. Only C# files (.cs, .csx) are supported.
 
 Environment:
   LSP_WORKSPACE   Workspace root (default: git root or cwd), read on every call
-  LSP_SERVER      Override server command for all languages (read by the daemon)
-  LSP_LANG        Force a specific language (bypass auto-detection)
+  LSP_SERVER      Command to run instead of csharp-ls, executed as given
   LSP_TIMEOUT     Daemon idle timeout in seconds (default: 300)
+  LSP_DEBUG_LOG   Append a debug log to this file (default: no log)
+
+LSP_SERVER, LSP_TIMEOUT and LSP_DEBUG_LOG are read when the daemon starts.
 """
+
+
+FILE_COMMANDS = ("definition", "references", "hover", "completions", "signature",
+                 "rename", "symbols", "diagnostics")
 
 
 def main():
@@ -1179,12 +1085,6 @@ def main():
         _run_daemon()
         return
 
-    if cmd == "languages":
-        _ensure_daemon()
-        result = _send_to_daemon({"command": "languages"})
-        print(result.get("result", result.get("error", "")))
-        return
-
     if cmd == "servers":
         try:
             result = _send_to_daemon({"command": "servers"})
@@ -1194,19 +1094,33 @@ def main():
         return
 
     if cmd == "shutdown":
-        lang = sys.argv[2] if len(sys.argv) > 2 else None
+        target = sys.argv[2] if len(sys.argv) > 2 else None
+        error = check_shutdown_target(target)
+        if error:
+            print(f"Error: {error}", file=sys.stderr)
+            sys.exit(1)
+        pid = _daemon_pid()
         try:
-            result = _send_to_daemon({"command": "shutdown", "language": lang})
-            print(result.get("result", result.get("error", "")))
+            result = _send_to_daemon({"command": "shutdown", "language": target})
         except Exception:
             print("No daemon running")
+            return
+        if target is None and pid:
+            _end_old_daemon(pid)
+        print(result.get("result", result.get("error", "")))
         return
+
+    if cmd in FILE_COMMANDS and len(sys.argv) > 2:
+        # Checked here too: a daemon left over from 1.2.1 would start a server
+        # for another language.
+        error = check_file(sys.argv[2])
+        if error:
+            print(f"Error: {error}", file=sys.stderr)
+            sys.exit(1)
 
     _ensure_daemon()
 
     request = {"command": cmd, "workspace": _workspace_root()}
-    if os.environ.get("LSP_LANG"):
-        request["language"] = os.environ["LSP_LANG"]
 
     if cmd in ("definition", "references", "hover", "completions", "signature"):
         if len(sys.argv) < 5:

@@ -24,12 +24,12 @@ The user-facing command. Each invocation:
 3. Connects to daemon via Unix socket (`~/.cache/lsp-query/daemon.sock`)
 4. Sends JSON request, receives JSON response, prints result, exits
 
-### lsp-query Daemon (MultiLangDaemon)
+### lsp-query Daemon
 
-A single Python process managing LSP clients for multiple languages. For C#:
+A single Python process managing one `csharp-ls` per workspace:
 
 1. Receives query from CLI via Unix socket
-2. Determines language from file extension (`.cs` → csharp)
+2. Refuses files other than `.cs` and `.csx`
 3. Lazy-starts `csharp-ls` subprocess if not already running
 4. Forwards LSP request, collects response
 5. Returns result to CLI
@@ -38,7 +38,7 @@ A single Python process managing LSP clients for multiple languages. For C#:
 - Created on first `lsp-query` call (auto-fork)
 - Stays alive serving subsequent requests
 - Shuts down after 5 minutes of inactivity (configurable via `LSP_TIMEOUT`)
-- `lsp-query shutdown` stops all servers and ends the daemon; `lsp-query shutdown <language>` stops only that server
+- `lsp-query shutdown` stops all servers and ends the daemon; `lsp-query shutdown csharp` stops only the servers
 - On exit it removes the socket and pid files only if they are still its own
 
 **Server failure:** if a language server dies, the running query returns an error and the next query starts a new server. A server that dies during startup is reported as a start failure and is not retried automatically.
@@ -92,7 +92,6 @@ CLI                    Daemon                   csharp-ls
 |------|---------|
 | `~/.cache/lsp-query/daemon.sock` | Unix socket for CLI↔daemon |
 | `~/.cache/lsp-query/daemon.sock.pid` | Daemon PID file |
-| `/tmp/lsp-query-debug.log` | Debug log (when `LSP_DEBUG=1`) |
 | `~/.dotnet/tools/csharp-ls` | Language server binary |
 
 ## Environment Variables
@@ -101,4 +100,7 @@ CLI                    Daemon                   csharp-ls
 |----------|---------|-------------|
 | `LSP_WORKSPACE` | current dir | Root directory containing `.sln`/`.csproj` |
 | `LSP_TIMEOUT` | `300` | Idle timeout in seconds before server shutdown |
-| `LSP_DEBUG` | (unset) | Set to `1` for debug logging to `/tmp/lsp-query-debug.log` |
+| `LSP_SERVER` | `csharp-ls` | Command to run as the language server, executed exactly as given |
+| `LSP_DEBUG_LOG` | (unset) | File to append a debug log to |
+
+All except `LSP_WORKSPACE` are read when the daemon starts.

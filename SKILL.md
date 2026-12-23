@@ -79,14 +79,27 @@ lsp-query diagnostics src/Program.cs
 # Check running servers
 lsp-query servers
 
-# Stop only the C# server, or the daemon and all servers
+# Stop only the servers, or the daemon too
 lsp-query shutdown csharp
 lsp-query shutdown
 ```
 
 Line/column numbers are **1-indexed**.
 
+Only `.cs` and `.csx` files are accepted.
+
 `LSP_WORKSPACE` is read on every call, so switching it to another solution works without restarting the daemon. Files edited after a query are re-read automatically.
+
+### Environment variables
+
+| Variable | Description |
+|----------|-------------|
+| `LSP_WORKSPACE` | Directory with the `.sln`/`.csproj` (default: git root or current directory) |
+| `LSP_TIMEOUT` | Idle timeout in seconds (default: 300) |
+| `LSP_SERVER` | Command to run instead of `csharp-ls`. **It is executed exactly as given**, so set it only to a command you trust |
+| `LSP_DEBUG_LOG` | Append a debug log to this file. Off by default. The log contains file paths and LSP method names, not file contents |
+
+All except `LSP_WORKSPACE` are read when the daemon starts; run `lsp-query shutdown` first to change them.
 
 ## Architecture
 

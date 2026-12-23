@@ -53,10 +53,9 @@ class DaemonTests(unittest.TestCase):
     def setUp(self):
         self._env = dict(os.environ)
         os.environ["LSP_SERVER"] = mock_cmd()
-        os.environ.pop("LSP_LANG", None)
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
-        self.daemon = lsp_query.MultiLangDaemon()
+        self.daemon = lsp_query.Daemon()
 
     def tearDown(self):
         self.daemon.shutdown_all()
@@ -67,17 +66,25 @@ class DaemonTests(unittest.TestCase):
     def ask(self, **req):
         return lsp_query._handle_request(self.daemon, req)
 
-    def test_workspace_symbols_without_file_defaults_to_csharp(self):
+    def test_workspace_symbols_needs_no_file(self):
         resp = self.ask(command="workspace-symbols", query="UserService",
                         workspace=str(self.root))
         self.assertNotIn("error", resp)
         self.assertIn("UserService", resp["result"])
-        self.assertEqual([s[0] for s in self.daemon.active_servers()], ["csharp"])
+        self.assertEqual([s[0] for s in self.daemon.active_servers()], [str(self.root)])
 
-    def test_language_from_request_wins(self):
-        self.ask(command="workspace-symbols", query="x", workspace=str(self.root),
-                 language="python")
-        self.assertEqual([s[0] for s in self.daemon.active_servers()], ["python"])
+    def test_other_file_types_are_refused(self):
+        for name in ("app.py", "app.ts", "Makefile"):
+            with self.subTest(name=name):
+                resp = self.ask(**self.hover_request(name))
+                self.assertIn("Only C# files (.cs, .csx) are supported", resp["error"])
+        self.assertEqual(self.daemon.active_servers(), [])
+
+    def test_unwritable_debug_log_does_not_break_queries(self):
+        for path in (str(self.root), str(self.root / "missing" / "x.log")):
+            with self.subTest(path=path), mock.patch.object(lsp_query, "DEBUG_LOG", path):
+                self.daemon.shutdown_all()
+                self.assertIn("first line: // text", self.ask(**self.hover_request())["result"])
 
     def test_edited_file_is_reread(self):
         src = self.root / "Program.cs"
@@ -95,7 +102,7 @@ class DaemonTests(unittest.TestCase):
         src.write_text("// same\n", encoding="utf-8")
         req = dict(command="hover", file=str(src), line=1, col=1, workspace=str(self.root))
         self.ask(**req)
-        client = self.daemon.get_client("csharp", str(self.root))
+        client = self.daemon.get_client(str(self.root))
         stamp = dict(client._open_files)
         self.ask(**req)
         self.assertEqual(client._open_files, stamp)
@@ -111,7 +118,7 @@ class DaemonTests(unittest.TestCase):
         self.assertIn(str(b), rb)
         self.assertEqual(len(self.daemon.active_servers()), 2)
 
-        self.assertTrue(self.daemon.shutdown_lang("csharp"))
+        self.assertIn("shutdown csharp", self.ask(command="shutdown", language="csharp")["result"])
         self.assertEqual(self.daemon.active_servers(), [])
 
     def hover_request(self, name="Program.cs"):
@@ -122,11 +129,11 @@ class DaemonTests(unittest.TestCase):
     def test_killed_server_is_replaced_on_next_query(self):
         req = self.hover_request()
         self.ask(**req)
-        old = self.daemon.get_client("csharp", str(self.root))
+        old = self.daemon.get_client(str(self.root))
         old._proc.kill()
         old._proc.wait()
         self.assertIn("text", self.ask(**req)["result"])
-        self.assertIsNot(self.daemon.get_client("csharp", str(self.root)), old)
+        self.assertIsNot(self.daemon.get_client(str(self.root)), old)
 
     def assert_death_reported_quickly(self, method):
         os.environ["LSP_SERVER"] = mock_cmd("--die-on", method)
@@ -163,7 +170,7 @@ class DaemonTests(unittest.TestCase):
         ws.mkdir()
         resp = self.ask(command="workspace-symbols", query="Foo", workspace=str(ws))
         self.assertIn(f"{ws}/Found.cs", resp["result"])
-        client = self.daemon.get_client("csharp", str(ws))
+        client = self.daemon.get_client(str(ws))
         self.assertTrue(client._send_request("workspace/symbol", {"query": "x"})
                         ["result"][0]["location"]["uri"].isascii())
 
@@ -195,9 +202,9 @@ class DaemonTests(unittest.TestCase):
         with mock.patch.object(lsp_query, "LOAD_TIMEOUT", 1, create=True):
             with self.assertRaisesRegex(Exception, "still loading.*project 1/3"):
                 self.ask(**req)
-        client = self.daemon.get_client("csharp", str(self.root))
+        client = self.daemon.get_client(str(self.root))
         self.assertIn("first line: // text", self.ask(**req)["result"])
-        self.assertIs(self.daemon.get_client("csharp", str(self.root)), client)
+        self.assertIs(self.daemon.get_client(str(self.root)), client)
 
     def test_workspace_without_project_is_an_error(self):
         os.environ["LSP_SERVER"] = mock_cmd("--no-project")
@@ -295,18 +302,18 @@ class DaemonProcessTests(unittest.TestCase):
                 os.kill(pid, signal.SIGKILL)
         self.tmp.cleanup()
 
-    def env(self, *mock_args):
+    def env(self, *mock_args, **extra):
         env = {k: v for k, v in os.environ.items() if not k.startswith("LSP_")}
         env.update(LSP_SOCK=str(self.sock), LSP_WORKSPACE=str(self.root),
-                   LSP_TIMEOUT="60", LSP_SERVER=mock_cmd("--log", self.log, *mock_args))
+                   LSP_TIMEOUT="60", LSP_SERVER=mock_cmd("--log", self.log, *mock_args), **extra)
         return env
 
-    def cli(self, *args):
-        return subprocess.run([sys.executable, str(SCRIPT), *args], env=self.env(),
+    def cli(self, *args, script=SCRIPT, **extra):
+        return subprocess.run([sys.executable, str(script), *args], env=self.env(**extra),
                               capture_output=True, text=True, timeout=60)
 
-    def hover(self):
-        res = self.cli("hover", str(self.src), "1", "1")
+    def hover(self, **kwargs):
+        res = self.cli("hover", str(self.src), "1", "1", **kwargs)
         self.assertIn("first line: // text", res.stdout, res.stderr)
         return self.daemon_pid()
 
@@ -328,6 +335,37 @@ class DaemonProcessTests(unittest.TestCase):
         self.assertTrue(wait_until(lambda: not is_running(pid)))
         self.assertFalse(self.sock.exists())
         self.assertFalse(self.pid_file.exists())
+
+    def test_shutdown_of_unknown_language_changes_nothing(self):
+        pid = self.hover()
+        res = self.cli("shutdown", "python")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("Unknown language: python", res.stderr)
+        self.assertIn(str(self.root), self.cli("servers").stdout)
+        self.assertEqual(self.hover(), pid)
+
+    def test_shutdown_ends_a_daemon_that_ignores_the_request(self):
+        # Stands in for a 1.2.1 daemon, which only stopped its servers.
+        text = SCRIPT.read_text(encoding="utf-8")
+        old_script = self.root / "old.py"
+        old_script.write_text(text.replace("stopping = True", "stopping = False"), encoding="utf-8")
+        self.assertNotEqual(old_script.read_text(encoding="utf-8"), text)
+        old = self.hover(script=old_script)
+        self.cli("shutdown")
+        self.assertFalse(is_running(old))
+        self.assertNotEqual(self.hover(), old)
+
+    def test_debug_log_is_written_only_on_request(self):
+        default = Path("/tmp/lsp-query-debug.log")
+        before = default.stat().st_mtime_ns if default.exists() else None
+        self.hover()
+        self.assertEqual(default.stat().st_mtime_ns if default.exists() else None, before)
+        self.cli("shutdown")
+
+        log = self.root / "debug.log"
+        self.hover(LSP_DEBUG_LOG=str(log))
+        self.assertIn("textDocument/publishDiagnostics", log.read_text())
+        self.assertEqual(log.stat().st_mode & 0o777, 0o600)
 
     def test_shutdown_language_keeps_the_daemon(self):
         pid = self.hover()

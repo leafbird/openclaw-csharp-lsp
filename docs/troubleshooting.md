@@ -68,12 +68,6 @@ bash scripts/setup.sh
 lsp-query shutdown
 ```
 
-A daemon started by version 1.2.1 or earlier only stops its language servers on `shutdown`. End it once by pid:
-
-```bash
-kill "$(cat ~/.cache/lsp-query/daemon.sock.pid)"
-```
-
 ### "csharp server died"
 
 **Cause**: `csharp-ls` exited while it was handling the query. Run the query again; it starts a new server. If it keeps failing, run `csharp-ls` directly to see its error output.
@@ -106,20 +100,17 @@ lsp-query hover your_file.cs 1 1  # Will start fresh daemon
 
 ## Debug Mode
 
-Enable detailed logging:
+No log is written by default. The daemon reads `LSP_DEBUG_LOG` when it starts, so stop a running one first:
 
 ```bash
-export LSP_DEBUG=1
-lsp-query hover file.cs 10 20
+lsp-query shutdown
+LSP_DEBUG_LOG=/tmp/lsp-query.log lsp-query hover file.cs 10 20
 
 # Check log
-cat /tmp/lsp-query-debug.log
+cat /tmp/lsp-query.log
 ```
 
-Log includes:
-- All JSON-RPC messages sent/received
-- Server-to-client requests and responses
-- Timing information
+The log contains the method names of requests and notifications from the server and the paths of files with diagnostics. It does not contain file contents. A new file is created with mode 0600. If the path cannot be written, queries still work and no log is kept.
 
 ## Health Check
 

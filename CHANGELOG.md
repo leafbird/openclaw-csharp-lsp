@@ -14,12 +14,19 @@
 - `setup.sh` installed csharp-ls 0.20.0 even with only .NET SDK 10, where it cannot load projects
 
 ### Changed
-- `lsp-query shutdown` without a language now ends the daemon process too, not only the language servers. `lsp-query shutdown <language>` still stops only that server
+- `lsp-query shutdown` now ends the daemon process too, not only the language servers. `lsp-query shutdown csharp` still stops only the servers; any other name is an error
+- The debug log is off by default. Set `LSP_DEBUG_LOG=<path>` to write one; it was always written to `/tmp/lsp-query-debug.log` before
+- The ClawHub package no longer contains tests, CI files and the release guide
 - `setup.sh` picks the csharp-ls version from the newest installed .NET SDK: 0.20.0 for 9, 0.28.0 for 10, 0.30.0 for 11. Running it again updates a 0.20.0 that cannot run; other mismatched versions are kept and the command to fix them is printed
 - `setup.sh --verify` targets the installed SDK instead of always `net9.0`
 
+### Removed
+- Support for languages other than C#: Python, JavaScript/TypeScript, Rust, Go, C/C++, Bash, Java, CSS, HTML and JSON files are now refused
+- The `LSP_LANG` environment variable
+- The `lsp-query languages` command
+
 ### Upgrading
-- A daemon started by 1.2.1 or earlier does not exit on `shutdown`. Stop it once with `kill "$(cat ~/.cache/lsp-query/daemon.sock.pid)"`
+- Run `lsp-query shutdown` once after upgrading. A daemon started by an earlier version keeps running the old code until then or until it idles out
 
 ## [1.2.1] - 2026-12-23
 
