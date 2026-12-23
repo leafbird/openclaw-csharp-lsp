@@ -32,9 +32,9 @@ Supported extensions: `.cs`, `.csx`
 
 ## Prerequisites
 
-- **.NET SDK** (9.0+): https://dot.net/download
+- **.NET SDK** 9, 10 or 11: https://dot.net/download
 - **Python 3**: Required to run the lsp-query daemon
-- **`.sln` or `.csproj`**: Project file is required (loose .cs files give limited results)
+- **`.sln` or `.csproj`**: Project file is required (loose .cs files are not supported)
 
 ## Setup
 
@@ -47,7 +47,7 @@ bash {baseDir}/scripts/setup.sh --verify  # setup + verification test
 
 What it does:
 1. Checks for .NET SDK
-2. Installs `csharp-ls` via `dotnet tool install --global`
+2. Installs the `csharp-ls` version that fits the newest installed SDK via `dotnet tool install --global` (SDK 9: 0.20.0, SDK 10: 0.28.0, SDK 11: 0.30.0). Updates the 0.20.0 installed by earlier versions of this script if it cannot run; any other mismatched version is left alone and the command to fix it is printed
 3. Registers `~/.dotnet/tools` in PATH
 4. Links `lsp-query` into `/usr/local/bin` if writable, otherwise `~/.local/bin` (never uses sudo, never overwrites an existing file)
 5. Creates cache directory
@@ -100,13 +100,13 @@ lsp-query CLI → Unix Socket → lsp-query daemon (Python)
 
 - **Daemon**: Auto-forks on first call. Shuts down after 5 min idle.
 - **csharp-ls**: Starts on first C# query. Shuts down after 5 min idle. If it dies, the running query fails with an error and the next one starts a new server.
-- **Cold start**: Solution loading takes 30–60s for large projects. Subsequent queries ~200ms.
+- **Cold start**: The first query waits until the solution is loaded: a few seconds for small projects, 30–60s for large ones. After 90s it fails with "still loading"; run it again to keep waiting. Subsequent queries ~200ms.
 
 ## Project Detection
 
 1. **Solution file** (`.sln`) — best: enables cross-project references
 2. **Project file** (`.csproj`) — good: single project analysis
-3. **Loose `.cs` files** — limited: basic syntax only
+3. **Neither** — csharp-ls cannot answer; queries fail with "No .sln or .csproj found"
 
 ## What's Included
 
@@ -120,7 +120,7 @@ lsp-query CLI → Unix Socket → lsp-query daemon (Python)
 
 ## Troubleshooting
 
-- **Install fails (`DotnetToolSettings.xml`)**: Pin version with `dotnet tool install --global csharp-ls --version 0.20.0`
+- **Install fails (`DotnetToolSettings.xml`)**: The csharp-ls version needs a newer .NET SDK. Run `setup.sh`, which picks the matching version
 - **Empty results**: Check that `LSP_WORKSPACE` points to a directory with `.sln` or `.csproj`
 - **Slow first query**: Normal — Roslyn project loading takes 30–60s for large solutions
 - **PATH issues**: Add `export PATH="$PATH:$HOME/.dotnet/tools"` to your shell profile

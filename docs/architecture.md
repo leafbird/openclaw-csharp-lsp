@@ -55,7 +55,8 @@ Roslyn-based C# language server running as a subprocess:
 - **Initialize handshake**: Daemon sends `rootUri` (solution path). Server responds with capabilities.
 - **Server-to-client requests**: csharp-ls sends `client/registerCapability`, `workspace/configuration`, `window/workDoneProgress/create` — daemon responds with `result: null` to unblock.
 - **Solution loading**: Roslyn compiles all `.csproj` → full type system. Takes 30–60s for large solutions.
-- **Diagnostics signal**: `publishDiagnostics` notification indicates loading is complete.
+- **Load signal**: the daemon waits for the `$/progress` end notification before it opens a file or sends a query. Up to 0.21, csharp-ls ignores `didOpen` and returns empty results while loading; newer versions hold answers back and start loading only at the first request, so the daemon sends one right after `initialized`.
+- **Load limits**: 30s for the load to be announced (then the daemon proceeds without the signal), 90s per query for it to finish. After that the query fails with "still loading" while the server keeps going, and the next query waits again.
 
 ## Communication Flow
 
@@ -69,7 +70,9 @@ CLI                    Daemon                   csharp-ls
  │                       │── result: null ────────▸│
  │                       │◂── workspace/config ────│
  │                       │── result: null ────────▸│
- │                       │◂── publishDiagnostics ──│ (loading done)
+ │                       │◂── $/progress end ──────│ (loading done)
+ │                       │── didOpen ─────────────▸│
+ │                       │◂── publishDiagnostics ──│
  │                       │                         │
  │── hover request ─────▸│                         │
  │                       │── textDocument/hover ──▸│

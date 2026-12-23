@@ -5,7 +5,7 @@
 #
 # 수행 항목:
 #   1. .NET SDK 존재 확인 (없으면 안내 후 종료)
-#   2. csharp-ls 설치 (이미 있으면 스킵)
+#   2. 설치된 .NET SDK 에 맞는 csharp-ls 설치 (맞는 버전이 이미 있으면 스킵)
 #   3. ~/.dotnet/tools PATH 등록 (이미 있으면 스킵)
 #   4. lsp-query 심볼릭 링크 생성 (이미 있으면 스킵)
 #      /usr/local/bin 에 쓸 수 있으면 그곳, 아니면 ~/.local/bin.
@@ -23,7 +23,6 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SKILL_DIR="$(dirname "$SCRIPT_DIR")"
 LSP_QUERY="$SCRIPT_DIR/lsp-query.py"
-CSHARP_LS_VERSION="0.20.0"
 DOTNET_TOOLS="$HOME/.dotnet/tools"
 LINK_DIRS=("/usr/local/bin" "$HOME/.local/bin")
 CACHE_DIR="$HOME/.cache/lsp-query"
@@ -38,6 +37,29 @@ skip() { echo -e "  ${YELLOW}→${NC} $1 (이미 완료)"; }
 fail() { echo -e "  ${RED}✗${NC} $1"; }
 info() { echo -e "  $1"; }
 
+# csharp-ls 는 버전마다 요구하는 .NET SDK 메이저가 하나로 정해져 있다.
+csharp_ls_for_sdk() {
+    case "$1" in
+        9)  echo "0.20.0" ;;
+        10) echo "0.28.0" ;;
+        11) echo "0.30.0" ;;
+    esac
+}
+
+sdk_for_csharp_ls() {
+    local minor
+    minor=$(echo "$1" | cut -d. -f2)
+    case "$1" in
+        0.*) ;;
+        *) return 0 ;;
+    esac
+    if [ "$minor" -ge 29 ]; then echo 11
+    elif [ "$minor" -ge 21 ]; then echo 10
+    elif [ "$minor" -ge 17 ]; then echo 9
+    else echo 8
+    fi
+}
+
 echo ""
 echo "═══════════════════════════════════════════"
 echo "  csharp-lsp 셋업"
@@ -49,14 +71,27 @@ echo ""
 # ─────────────────────────────────────────────
 echo "[1/5] .NET SDK 확인"
 
+SDK_MAJORS=""
+SDK_MAJOR=""
 if command -v dotnet &>/dev/null; then
-    DOTNET_VER=$(dotnet --version 2>/dev/null || echo "unknown")
-    ok ".NET SDK $DOTNET_VER"
+    SDK_MAJORS=$(dotnet --list-sdks 2>/dev/null | cut -d. -f1 | sort -un | tr '\n' ' ')
+    for major in 9 10 11; do
+        case " $SDK_MAJORS" in *" $major "*) SDK_MAJOR=$major ;; esac
+    done
+fi
+
+if [ -n "$SDK_MAJOR" ]; then
+    CSHARP_LS_VERSION=$(csharp_ls_for_sdk "$SDK_MAJOR")
+    ok ".NET SDK $SDK_MAJOR (csharp-ls $CSHARP_LS_VERSION 사용)"
+elif [ -n "$SDK_MAJORS" ]; then
+    fail "지원하는 .NET SDK(9, 10, 11)가 없습니다. 설치된 메이저 버전: $SDK_MAJORS"
+    info "설치: https://dot.net/download"
+    exit 1
 else
     fail ".NET SDK가 설치되어 있지 않습니다."
     info ""
     info "설치 방법:"
-    info "  Ubuntu/Debian:  sudo apt install dotnet-sdk-9.0"
+    info "  Ubuntu/Debian:  sudo apt install dotnet-sdk-10.0"
     info "  macOS:          brew install dotnet-sdk"
     info "  기타:           https://dot.net/download"
     info ""
@@ -71,19 +106,45 @@ echo "[2/5] csharp-ls 설치"
 # PATH에 dotnet tools가 있는지 먼저 확인 (which가 찾을 수 있도록)
 export PATH="$DOTNET_TOOLS:$PATH"
 
-if command -v csharp-ls &>/dev/null; then
-    CS_VER=$(csharp-ls --version 2>/dev/null || echo "installed")
+# 런타임이 맞지 않는 csharp-ls 는 --version 도 실행되지 않으므로 도구 목록을 먼저 본다.
+CS_GLOBAL=$(dotnet tool list --global 2>/dev/null | awk '$1 == "csharp-ls" {print $2}')
+CS_VER="$CS_GLOBAL"
+if [ -z "$CS_VER" ] && command -v csharp-ls &>/dev/null; then
+    CS_VER=$(csharp-ls --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)
+    CS_VER="${CS_VER:-unknown}"
+fi
+CS_SDK=$(sdk_for_csharp_ls "$CS_VER")
+CS_MISMATCH=false
+
+if [ -n "$CS_VER" ] && { [ -z "$CS_SDK" ] || [[ " $SDK_MAJORS" == *" $CS_SDK "* ]]; }; then
     skip "csharp-ls $CS_VER"
+elif [ "$CS_GLOBAL" = "0.20.0" ]; then
+    # 이전 setup.sh 가 SDK 와 무관하게 설치하던 버전
+    info "csharp-ls 0.20.0 은 .NET SDK 9 가 필요해 여기서 동작하지 않습니다. $CSHARP_LS_VERSION 으로 업데이트 중..."
+    if dotnet tool update --global csharp-ls --version "$CSHARP_LS_VERSION" >/dev/null; then
+        ok "csharp-ls 0.20.0 → $CSHARP_LS_VERSION 업데이트 완료"
+    else
+        fail "csharp-ls 업데이트 실패"
+        info "수동 실행: dotnet tool update --global csharp-ls --version $CSHARP_LS_VERSION"
+        exit 1
+    fi
+elif [ -n "$CS_VER" ]; then
+    CS_MISMATCH=true
+    if [ -n "$CS_GLOBAL" ]; then
+        CS_FIX="dotnet tool update --global csharp-ls --version $CSHARP_LS_VERSION --allow-downgrade"
+    else
+        CS_FIX="dotnet tool install --global csharp-ls --version $CSHARP_LS_VERSION"
+    fi
+    fail "csharp-ls $CS_VER 은(는) .NET SDK $CS_SDK 이(가) 필요하지만 설치된 SDK 는 $SDK_MAJORS 입니다."
+    info "직접 설치한 버전이므로 바꾸지 않았습니다. 다음을 실행하세요:"
+    info "  $CS_FIX"
 else
     info "csharp-ls $CSHARP_LS_VERSION 설치 중..."
     if dotnet tool install --global csharp-ls --version "$CSHARP_LS_VERSION" 2>/dev/null; then
         ok "csharp-ls $CSHARP_LS_VERSION 설치 완료"
-    elif dotnet tool list --global 2>/dev/null | grep -q csharp-ls; then
-        # 다른 버전이 이미 있을 수 있음
-        skip "csharp-ls (다른 버전이 이미 설치됨)"
     else
         fail "csharp-ls 설치 실패"
-        info "수동 설치: dotnet tool install --global csharp-ls"
+        info "수동 설치: dotnet tool install --global csharp-ls --version $CSHARP_LS_VERSION"
         exit 1
     fi
 fi
@@ -182,6 +243,11 @@ else
 fi
 
 echo ""
+if [ "$CS_MISMATCH" = true ]; then
+    fail "csharp-ls 버전이 .NET SDK 와 맞지 않아 셋업이 끝나지 않았습니다. 다음을 실행한 뒤 다시 실행하세요:"
+    info "  $CS_FIX"
+    exit 1
+fi
 echo "═══════════════════════════════════════════"
 echo -e "  ${GREEN}셋업 완료!${NC}"
 echo "═══════════════════════════════════════════"
@@ -209,11 +275,11 @@ if [[ "${1:-}" == "--verify" ]]; then
     info "테스트 프로젝트 생성 중..."
     mkdir -p "$TEST_DIR/Verify"
 
-    cat > "$TEST_DIR/Verify/Verify.csproj" << 'PROJEOF'
+    cat > "$TEST_DIR/Verify/Verify.csproj" << PROJEOF
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net9.0</TargetFramework>
+    <TargetFramework>net$SDK_MAJOR.0</TargetFramework>
   </PropertyGroup>
 </Project>
 PROJEOF

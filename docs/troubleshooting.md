@@ -21,6 +21,28 @@ export LSP_WORKSPACE=/path/to/solution/directory
 
 For large solutions (100+ projects), initial load can take up to 60 seconds.
 
+### "csharp server is still loading the solution"
+
+The solution did not finish loading within 90 seconds. The server keeps loading, so run the query again. If it never finishes, `csharp-ls` probably does not match the installed .NET SDK; see the next section.
+
+### csharp-ls does not match the .NET SDK
+
+**Cause**: each csharp-ls version works with one .NET SDK major version. For example 0.20.0 needs SDK 9 and cannot load projects with SDK 10 (`MissingMethodException` from MSBuild).
+
+| Newest installed .NET SDK | csharp-ls |
+|---------------------------|-----------|
+| 9 | 0.20.0 |
+| 10 | 0.28.0 |
+| 11 | 0.30.0 |
+
+```bash
+bash scripts/setup.sh   # installs or updates to the matching version, or prints the command to run
+```
+
+### "No .sln or .csproj found"
+
+**Cause**: csharp-ls found no project in `LSP_WORKSPACE`. Point it to the directory with the solution or project.
+
 ### "csharp-ls: command not found"
 
 **Cause**: `~/.dotnet/tools` not in PATH.
@@ -58,10 +80,10 @@ kill "$(cat ~/.cache/lsp-query/daemon.sock.pid)"
 
 ### "dotnet tool install fails with DotnetToolSettings.xml"
 
-**Cause**: Some csharp-ls versions have packaging issues.
+**Cause**: the csharp-ls version was built for a newer .NET than the installed SDK. SDK 9 needs 0.20.0; see the table above.
 
 ```bash
-# Pin to known-good version
+# With .NET SDK 9
 dotnet tool install --global csharp-ls --version 0.20.0
 ```
 

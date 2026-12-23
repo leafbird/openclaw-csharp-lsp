@@ -220,6 +220,14 @@ def path_from_uri(u):
 # LSP Client (manages a single language server subprocess)
 # ---------------------------------------------------------------------------
 
+LOAD_SIGNAL_TIMEOUT = 30  # for the server to announce that it started loading
+LOAD_TIMEOUT = 90  # per query, for the announced load to finish
+
+
+class ServerNotReadyError(Exception):
+    """The language server has not loaded the solution, so it cannot answer."""
+
+
 class ServerDiedError(Exception):
     """The language server exited or closed its output stream."""
 
@@ -239,6 +247,11 @@ class LSPClient:
         # Keyed by decoded path, not URI: servers differ in how they percent-encode.
         self._diagnostics = {}
         self._reader_done = False
+        self._awaiting_load = False
+        self._load_tokens = set()  # $/progress tokens that have not ended
+        self._load_begun = False
+        self._load_status = ""
+        self._load_error = None
 
     @property
     def alive(self):
@@ -327,6 +340,20 @@ class LSPClient:
         if method == "textDocument/publishDiagnostics":
             params = msg.get("params", {})
             self._diagnostics[path_from_uri(params.get("uri", ""))] = params.get("diagnostics", [])
+        elif method == "$/progress":
+            params = msg.get("params", {})
+            value = params.get("value", {})
+            if value.get("kind") == "begin":
+                self._load_tokens.add(params.get("token"))
+                self._load_begun = True
+            elif value.get("kind") == "end":
+                self._load_tokens.discard(params.get("token"))
+            self._load_status = value.get("message") or value.get("title") or self._load_status
+        elif method == "window/logMessage" and self._awaiting_load:
+            # Without a project csharp-ls logs this and never answers a query.
+            text = msg.get("params", {}).get("message", "")
+            if "sln files found on" in text:
+                self._load_error = f"No .sln or .csproj found in {self.workspace}"
 
     def _send_request(self, method, params, timeout=30):
         with self._lock:
@@ -365,7 +392,36 @@ class LSPClient:
         except OSError as e:
             raise self._died() from e
 
+    def wait_until_loaded(self):
+        """Wait for csharp-ls to load the solution; other servers return at once.
+
+        While loading, csharp-ls up to 0.21 ignores didOpen and answers queries
+        with empty results. Newer versions hold the answers back until they
+        are done, which can take longer than our request timeout.
+        """
+        start = time.monotonic()
+        while self._awaiting_load:
+            if not self.alive:
+                raise self._died()
+            if self._load_error:
+                self.kill()  # so that the next query looks for a project again
+                raise ServerNotReadyError(self._load_error)
+            waited = time.monotonic() - start
+            if self._load_begun:
+                if not self._load_tokens:
+                    self._awaiting_load = False
+                elif waited > LOAD_TIMEOUT:
+                    raise ServerNotReadyError(
+                        f"{self.lang} server is still loading the solution "
+                        f"({self._load_status}). Run the query again to keep waiting")
+            elif waited > LOAD_SIGNAL_TIMEOUT:
+                self._awaiting_load = False
+            if self._awaiting_load:
+                time.sleep(0.1)
+
     def _initialize(self):
+        # Other servers would change what they send if we advertised this.
+        window = {"workDoneProgress": True} if self.lang == "csharp" else {}
         result = self._send_request("initialize", {
             "processId": os.getpid(),
             "rootUri": uri(self.workspace),
@@ -384,9 +440,19 @@ class LSPClient:
                 "workspace": {
                     "symbol": {"dynamicRegistration": False},
                 },
+                "window": window,
             },
         }, timeout=60)
+        info = ((result or {}).get("result") or {}).get("serverInfo") or {}
+        self._awaiting_load = info.get("name") == "csharp-ls"
         self._send_notification("initialized", {})
+        if self._awaiting_load:
+            # Newer versions start loading only when the first request arrives.
+            with self._lock:
+                self._id += 1
+                self._write({"jsonrpc": "2.0", "id": self._id, "method": "textDocument/hover",
+                             "params": {"textDocument": {"uri": uri(os.path.join(self.workspace, "_.cs"))},
+                                        "position": {"line": 0, "character": 0}}})
         self._initialized = True
         return result
 
@@ -967,6 +1033,7 @@ def _handle_request(daemon, req):
         # Error case: (None, error_message)
         return {"error": result[1]}
     client = result
+    client.wait_until_loaded()
 
     line = req.get("line", 1) - 1
     col = req.get("col", 1) - 1
@@ -1044,7 +1111,9 @@ def _ensure_daemon():
 def _send_to_daemon(request):
     sock_path = _sock_path()
     conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    conn.settimeout(120)
+    # Longer than the slowest query: initialize 60 s, LOAD_TIMEOUT 90 s,
+    # opening the file 31 s, the request itself 30 s.
+    conn.settimeout(240)
     conn.connect(sock_path)
     try:
         data = json.dumps(request).encode("utf-8") + b"\n\n"

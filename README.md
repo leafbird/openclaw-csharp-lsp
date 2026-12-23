@@ -8,7 +8,7 @@
 [![ClawHub](https://img.shields.io/badge/ClawHub-csharp--lsp-7c3aed)](https://clawhub.ai/skills/csharp-lsp)
 [![Version](https://img.shields.io/github/v/tag/leafbird/openclaw-csharp-lsp?label=version&sort=semver)](https://github.com/leafbird/openclaw-csharp-lsp/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![.NET](https://img.shields.io/badge/.NET-9.0+-512BD4)](https://dot.net/download)
+[![.NET](https://img.shields.io/badge/.NET-9%20%7C%2010%20%7C%2011-512BD4)](https://dot.net/download)
 [![csharp-ls](https://img.shields.io/badge/LSP-csharp--ls-68217A)](https://github.com/razzmatazz/csharp-language-server)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-lightgrey)]()
 
@@ -30,7 +30,7 @@ C# code intelligence for [OpenClaw](https://github.com/openclaw/openclaw) agents
 
 ### Prerequisites
 
-- [.NET SDK](https://dot.net/download) 9.0+
+- [.NET SDK](https://dot.net/download) 9, 10 or 11 (`setup.sh` installs the csharp-ls version that fits it)
 - Python 3
 - A C# project with `.sln` or `.csproj`
 
@@ -81,7 +81,7 @@ lsp-query CLI ──Unix Socket──▸ lsp-query daemon (Python)
 
 1. First `lsp-query` call auto-forks a background daemon
 2. Daemon lazy-starts `csharp-ls` on first C# query
-3. Roslyn loads the solution (30–60s for large projects)
+3. Roslyn loads the solution (30–60s for large projects); the first query waits for it
 4. Subsequent queries: **~200ms**
 5. Both daemon and server auto-shutdown after 5 min idle
 

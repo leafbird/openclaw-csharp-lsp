@@ -8,9 +8,15 @@
 - A daemon that exits no longer deletes the socket and pid files of a newer daemon
 - `SIGTERM` during server startup no longer hangs the daemon
 - Paths with spaces, non-ASCII characters, `#` or `%` are percent-encoded in URIs and decoded in results. Diagnostics match even if the server encodes the URI differently
+- The first query after a server start took about 32 seconds even for a small project; it now continues as soon as the solution is loaded
+- Queries sent while the solution is loading no longer return "Not found", "No diagnostics" or other empty results. If loading takes longer than 90 seconds the query fails with "still loading" and can be repeated
+- A workspace without `.sln` or `.csproj` is reported as an error right away
+- `setup.sh` installed csharp-ls 0.20.0 even with only .NET SDK 10, where it cannot load projects
 
 ### Changed
 - `lsp-query shutdown` without a language now ends the daemon process too, not only the language servers. `lsp-query shutdown <language>` still stops only that server
+- `setup.sh` picks the csharp-ls version from the newest installed .NET SDK: 0.20.0 for 9, 0.28.0 for 10, 0.30.0 for 11. Running it again updates a 0.20.0 that cannot run; other mismatched versions are kept and the command to fix them is printed
+- `setup.sh --verify` targets the installed SDK instead of always `net9.0`
 
 ### Upgrading
 - A daemon started by 1.2.1 or earlier does not exit on `shutdown`. Stop it once with `kill "$(cat ~/.cache/lsp-query/daemon.sock.pid)"`

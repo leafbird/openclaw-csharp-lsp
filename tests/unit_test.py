@@ -17,6 +17,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 SCRIPT = HERE.parent / "scripts" / "lsp-query.py"
@@ -173,6 +174,103 @@ class DaemonTests(unittest.TestCase):
         resp = self.ask(**{**req, "command": "diagnostics"})
         self.assertLess(time.monotonic() - start, 10)
         self.assertIn("mock warning", resp["result"])
+
+    def test_first_query_waits_for_solution_load(self):
+        for extra in ([], ["--load-on-demand"]):
+            with self.subTest(extra=extra):
+                self.daemon.shutdown_all()
+                os.environ["LSP_SERVER"] = mock_cmd("--load-seconds", 2, *extra)
+                start = time.monotonic()
+                self.assertIn("first line: // text", self.ask(**self.hover_request())["result"])
+                self.assertLess(time.monotonic() - start, 10)
+
+    def test_workspace_symbols_waits_for_solution_load(self):
+        os.environ["LSP_SERVER"] = mock_cmd("--load-seconds", 2)
+        resp = self.ask(command="workspace-symbols", query="Foo", workspace=str(self.root))
+        self.assertIn("Foo", resp["result"])
+
+    def test_unfinished_load_is_an_error_and_the_next_query_keeps_waiting(self):
+        os.environ["LSP_SERVER"] = mock_cmd("--load-seconds", 4)
+        req = self.hover_request()
+        with mock.patch.object(lsp_query, "LOAD_TIMEOUT", 1, create=True):
+            with self.assertRaisesRegex(Exception, "still loading.*project 1/3"):
+                self.ask(**req)
+        client = self.daemon.get_client("csharp", str(self.root))
+        self.assertIn("first line: // text", self.ask(**req)["result"])
+        self.assertIs(self.daemon.get_client("csharp", str(self.root)), client)
+
+    def test_workspace_without_project_is_an_error(self):
+        os.environ["LSP_SERVER"] = mock_cmd("--no-project")
+        with self.assertRaisesRegex(Exception, "No .sln or .csproj found"):
+            self.ask(**self.hover_request())
+        os.environ["LSP_SERVER"] = mock_cmd()
+        self.assertIn("first line: // text", self.ask(**self.hover_request())["result"])
+
+
+FAKE_DOTNET = """#!/bin/bash
+case "$1 $2" in
+  "--version ") echo fake ;;
+  "--list-sdks ") for v in $FAKE_SDKS; do echo "$v [/sdk]"; done ;;
+  "tool list") echo "Package Id  Version  Commands"
+               [ -z "$FAKE_TOOL" ] || echo "csharp-ls  $FAKE_TOOL  csharp-ls" ;;
+  "tool install"|"tool update") echo "$*" >> "$HOME/calls" ;;
+esac
+"""
+
+
+class SetupTests(unittest.TestCase):
+    """setup.sh with a fake dotnet, a temporary HOME and no /usr/local/bin."""
+
+    def run_setup(self, sdks, tool=""):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "bin").mkdir()
+            (root / "scripts").mkdir()
+            dotnet = root / "bin" / "dotnet"
+            dotnet.write_text(FAKE_DOTNET)
+            dotnet.chmod(0o755)
+            text = (SCRIPT.parent / "setup.sh").read_text(encoding="utf-8")
+            self.assertIn('"/usr/local/bin" ', text)
+            setup = root / "scripts" / "setup.sh"
+            setup.write_text(text.replace('"/usr/local/bin" ', ""), encoding="utf-8")
+            (root / "scripts" / "lsp-query.py").write_text("")
+            res = subprocess.run(
+                ["bash", str(setup)], capture_output=True, text=True, timeout=30,
+                env={"HOME": tmp, "PATH": f"{root}/bin:/usr/bin:/bin",
+                     "FAKE_SDKS": sdks, "FAKE_TOOL": tool})
+            calls = root / "calls"
+            return res, calls.read_text().strip() if calls.exists() else ""
+
+    def test_version_follows_the_newest_supported_sdk(self):
+        for sdks, version in (("9.0.300", "0.20.0"), ("10.0.203", "0.28.0"),
+                              ("9.0.300 10.0.203", "0.28.0"),
+                              ("10.0.203 11.0.101", "0.30.0")):
+            with self.subTest(sdks=sdks):
+                res, calls = self.run_setup(sdks)
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertEqual(calls, f"tool install --global csharp-ls --version {version}")
+
+    def test_unsupported_sdk_is_refused(self):
+        res, calls = self.run_setup("8.0.400")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertEqual(calls, "")
+
+    def test_version_pinned_by_older_setup_is_updated_when_it_cannot_run(self):
+        _, calls = self.run_setup("10.0.203", tool="0.20.0")
+        self.assertEqual(calls, "tool update --global csharp-ls --version 0.28.0")
+
+    def test_working_version_is_kept(self):
+        for sdks, tool in (("9.0.300 10.0.203", "0.20.0"), ("10.0.203", "0.25.0")):
+            with self.subTest(sdks=sdks, tool=tool):
+                res, calls = self.run_setup(sdks, tool=tool)
+                self.assertEqual((res.returncode, calls), (0, ""))
+
+    def test_mismatched_user_version_is_kept_and_command_is_shown(self):
+        res, calls = self.run_setup("9.0.300", tool="0.25.0")
+        self.assertEqual(calls, "")
+        self.assertIn("dotnet tool update --global csharp-ls --version 0.20.0 --allow-downgrade",
+                      res.stdout)
+        self.assertNotIn("셋업 완료!", res.stdout)
 
 
 class DaemonProcessTests(unittest.TestCase):
