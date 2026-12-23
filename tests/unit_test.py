@@ -149,6 +149,55 @@ class DaemonTests(unittest.TestCase):
     def test_server_death_during_request_is_reported_quickly(self):
         self.assert_death_reported_quickly("textDocument/hover")
 
+    FILE_METHODS = {"definition": "definition", "references": "references", "hover": "hover",
+                    "symbols": "documentSymbol", "completions": "completion",
+                    "signature": "signatureHelp", "rename": "rename"}
+
+    def test_request_without_answer_is_not_an_empty_result(self):
+        for command, method in self.FILE_METHODS.items():
+            with self.subTest(command=command), mock.patch.object(lsp_query, "REQUEST_TIMEOUT", 0.3):
+                self.daemon.shutdown_all()
+                os.environ["LSP_SERVER"] = mock_cmd("--hang-on", f"textDocument/{method}")
+                with self.assertRaisesRegex(Exception, f"did not answer textDocument/{method}"):
+                    self.ask(**{**self.hover_request(), "command": command})
+                client = self.daemon.get_client(str(self.root))
+                self.assertEqual(client._pending, {})
+                client.kill()  # it hangs, so a shutdown request would wait
+
+    def test_error_response_is_not_an_empty_result(self):
+        for command, method in self.FILE_METHODS.items():
+            with self.subTest(command=command):
+                self.daemon.shutdown_all()
+                os.environ["LSP_SERVER"] = mock_cmd("--error-on", f"textDocument/{method}")
+                with self.assertRaisesRegex(Exception, "mock failure"):
+                    self.ask(**{**self.hover_request(), "command": command})
+        self.daemon.shutdown_all()
+        os.environ["LSP_SERVER"] = mock_cmd("--error-on", "workspace/symbol")
+        with self.assertRaisesRegex(Exception, "mock failure"):
+            self.ask(command="workspace-symbols", query="Foo", workspace=str(self.root))
+
+    def test_empty_results_are_still_reported_as_such(self):
+        for command, text in (("definition", "Not found"), ("references", "Not found"),
+                              ("symbols", "No symbols"), ("diagnostics", "No diagnostics")):
+            with self.subTest(command=command):
+                self.assertEqual(
+                    self.ask(**{**self.hover_request(), "command": command})["result"], text)
+
+    def test_missing_diagnostics_are_not_reported_as_none(self):
+        os.environ["LSP_SERVER"] = mock_cmd("--no-diagnostics")
+        with mock.patch.object(lsp_query, "DIAGNOSTICS_TIMEOUT", 0.3):
+            with self.assertRaisesRegex(Exception, "has not sent diagnostics"):
+                self.ask(**{**self.hover_request(), "command": "diagnostics"})
+
+    def test_missing_file_is_an_error(self):
+        req = self.hover_request()
+        self.ask(**req)
+        Path(req["file"]).unlink()
+        for command in (*self.FILE_METHODS, "diagnostics"):
+            with self.subTest(command=command):
+                with self.assertRaisesRegex(Exception, "File not found"):
+                    self.ask(**{**req, "command": command})
+
     def test_server_death_during_startup_is_not_registered_or_retried(self):
         log = self.root / "pids"
         os.environ["LSP_SERVER"] = mock_cmd("--die-on", "initialize", "--log", log)

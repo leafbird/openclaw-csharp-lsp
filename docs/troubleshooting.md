@@ -68,6 +68,10 @@ bash scripts/setup.sh
 lsp-query shutdown
 ```
 
+### "csharp server did not answer ... within 30 seconds"
+
+**Cause**: The query took too long, for example references in a large solution. It does not mean that there are no results. Run the query again; if it keeps failing, use a narrower `LSP_WORKSPACE`.
+
 ### "csharp server died"
 
 **Cause**: `csharp-ls` exited while it was handling the query. Run the query again; it starts a new server. If it keeps failing, run `csharp-ls` directly to see its error output.

@@ -132,6 +132,8 @@ def path_from_uri(u):
 
 LOAD_SIGNAL_TIMEOUT = 30  # for the server to announce that it started loading
 LOAD_TIMEOUT = 90  # per query, for the announced load to finish
+REQUEST_TIMEOUT = 30
+DIAGNOSTICS_TIMEOUT = 30  # for the first diagnostics of a newly opened file
 
 
 class ServerNotReadyError(Exception):
@@ -140,6 +142,10 @@ class ServerNotReadyError(Exception):
 
 class ServerDiedError(Exception):
     """The language server exited or closed its output stream."""
+
+
+class NoAnswerError(Exception):
+    """The query has no answer, which is not the same as an empty result."""
 
 
 class LSPClient:
@@ -260,7 +266,10 @@ class LSPClient:
             if "sln files found on" in text:
                 self._load_error = f"No .sln, .slnx or .csproj found in {self.workspace}"
 
-    def _send_request(self, method, params, timeout=30):
+    def _send_request(self, method, params, timeout=None):
+        """Return the response. Raises if there is none or if it is an error."""
+        if timeout is None:
+            timeout = REQUEST_TIMEOUT
         with self._lock:
             self._id += 1
             rid = self._id
@@ -279,9 +288,16 @@ class LSPClient:
                 ev["event"].wait(timeout=0.5)
                 break
             if time.monotonic() >= deadline:
-                return None
+                with self._lock:
+                    self._pending.pop(rid, None)
+                raise NoAnswerError(
+                    f"csharp server did not answer {method} within {timeout} seconds. "
+                    "This does not mean there are no results; run the query again")
         if ev["result"] is None:
             raise self._died()
+        error = ev["result"].get("error")
+        if error:
+            raise NoAnswerError(f"csharp server failed on {method}: {error.get('message', error)}")
         return ev["result"]
 
     def _send_notification(self, method, params):
@@ -385,11 +401,8 @@ class LSPClient:
             del self._open_files[furi]
             self._diagnostics.pop(diag_key, None)
         if stamp is None:
-            return furi
-        try:
-            text = Path(filepath).read_text(encoding="utf-8", errors="replace")
-        except FileNotFoundError:
-            return furi
+            raise NoAnswerError(f"File not found: {filepath}")
+        text = Path(filepath).read_text(encoding="utf-8", errors="replace")
         self._send_notification("textDocument/didOpen", {
             "textDocument": {
                 "uri": furi,
@@ -402,7 +415,7 @@ class LSPClient:
         # Wait for server to process the file. Roslyn-based servers (e.g. csharp-ls)
         # need time to load the project and compile. Wait until diagnostics arrive
         # for this file, or up to a timeout.
-        deadline = time.time() + 30
+        deadline = time.time() + DIAGNOSTICS_TIMEOUT
         while time.time() < deadline:
             if diag_key in self._diagnostics:
                 break
@@ -485,7 +498,11 @@ class LSPClient:
         time.sleep(1.0)
         if not self.alive:
             raise self._died()
-        diags = self._diagnostics.get(path_from_uri(furi), [])
+        diags = self._diagnostics.get(path_from_uri(furi))
+        if diags is None:
+            raise NoAnswerError(
+                "csharp server has not sent diagnostics for this file. "
+                "This does not mean there are none; run the query again")
         if not diags:
             return "No diagnostics"
         lines = []
